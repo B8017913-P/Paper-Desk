@@ -8,6 +8,7 @@ interface HoldingsTableProps {
   holdings: PositionValuation[];
   quickSymbols: string[];
   selectedSymbol: string;
+  isQuoteLoading: boolean;
   onQuickTrade: (symbol: string, side: OrderSide) => void;
 }
 
@@ -16,6 +17,7 @@ export function HoldingsTable({
   holdings,
   quickSymbols,
   selectedSymbol,
+  isQuoteLoading,
   onQuickTrade,
 }: HoldingsTableProps) {
   if (holdings.length === 0) {
@@ -67,8 +69,9 @@ export function HoldingsTable({
           {holdings.map((item) => {
             const { position, quote } = item;
             const meta = STOCK_CATALOG_MAP[position.symbol];
-            const pnlClass =
-              item.unrealizedPnl > 0
+            const pnlClass = !quote
+              ? 'text-muted'
+              : item.unrealizedPnl > 0
                 ? 'text-up'
                 : item.unrealizedPnl < 0
                   ? 'text-down'
@@ -92,23 +95,40 @@ export function HoldingsTable({
                 <td className="num mono">{formatShares(position.shares)}</td>
                 <td className="num mono">{formatUsd(position.avgCost)}</td>
                 <td className="num mono">
-                  <div>{formatUsd(quote.price)}</div>
-                  <div
-                    className={`sub-num ${
-                      quote.changePercent > 0
-                        ? 'text-up'
-                        : quote.changePercent < 0
-                          ? 'text-down'
-                          : 'text-muted'
-                    }`}
-                  >
-                    {formatPercent(quote.changePercent)}
-                  </div>
+                  {quote ? (
+                    <>
+                      <div>{formatUsd(quote.price)}</div>
+                      <div
+                        className={`sub-num ${
+                          quote.changePercent > 0
+                            ? 'text-up'
+                            : quote.changePercent < 0
+                              ? 'text-down'
+                              : 'text-muted'
+                        }`}
+                      >
+                        {formatPercent(quote.changePercent)}
+                      </div>
+                    </>
+                  ) : (
+                    <span className="quote-na-label">
+                      {isQuoteLoading ? '載入中…' : '報價暫時不可用'}
+                    </span>
+                  )}
                 </td>
-                <td className="num mono strong">{formatUsd(item.marketValue)}</td>
+                <td className="num mono strong">
+                  {formatUsd(item.marketValue)}
+                  {!quote ? <div className="sub-num text-muted">成本估值</div> : null}
+                </td>
                 <td className={`num mono ${pnlClass}`}>
-                  <div>{formatUsd(item.unrealizedPnl, { signed: true })}</div>
-                  <div className="sub-num">{formatPercent(item.unrealizedPnlPercent)}</div>
+                  {quote ? (
+                    <>
+                      <div>{formatUsd(item.unrealizedPnl, { signed: true })}</div>
+                      <div className="sub-num">{formatPercent(item.unrealizedPnlPercent)}</div>
+                    </>
+                  ) : (
+                    <span>—</span>
+                  )}
                 </td>
                 <td className="num mono">{item.weightPercent.toFixed(1)}%</td>
                 <td

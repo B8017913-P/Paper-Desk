@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   BriefcaseBusiness,
   CandlestickChart,
   History,
@@ -18,8 +19,8 @@ import { Toast, type ToastMessage } from './components/Toast';
 import { TradeTicket } from './components/TradeTicket';
 import { WatchlistBoard } from './components/WatchlistBoard';
 import { ACCOUNT_MAP } from './data/accounts';
-import { US_STOCK_CATALOG, buildDeterministicMockQuote } from './data/symbols';
-import { fetchQuotesWithFallback, getInitialMockQuotes } from './lib/marketData';
+import { US_STOCK_CATALOG } from './data/symbols';
+import { fetchLiveQuotes } from './lib/marketData';
 import { STORAGE_KEY, portfolioRepository } from './lib/storage';
 import {
   evaluateAccount,
@@ -33,7 +34,7 @@ import type {
   AccountId,
   OrderSide,
   PersistedLedgerState,
-  QuoteSource,
+  QuoteStatus,
   StockQuote,
 } from './types/trading';
 
@@ -50,11 +51,10 @@ export function App() {
     return firstWatch || 'AAPL';
   });
   const [orderSide, setOrderSide] = useState<OrderSide>('BUY');
-  const [quotes, setQuotes] = useState<Record<string, StockQuote>>(() =>
-    getInitialMockQuotes(US_STOCK_CATALOG.map((s) => s.symbol)),
-  );
-  const [quoteSource, setQuoteSource] = useState<QuoteSource>('mock-deterministic');
-  const [lastQuoteAt, setLastQuoteAt] = useState<number>(Date.now());
+  const [quotes, setQuotes] = useState<Record<string, StockQuote>>({});
+  const [quoteStatus, setQuoteStatus] = useState<QuoteStatus>('loading');
+  const [quoteError, setQuoteError] = useState<string | null>(null);
+  const [lastQuoteAt, setLastQuoteAt] = useState<number | null>(null);
   const [isRefreshingQuotes, setIsRefreshingQuotes] = useState<boolean>(false);
   const [resetModalOpen, setResetModalOpen] = useState<boolean>(false);
   const [toast, setToast] = useState<ToastMessage | null>(null);
@@ -69,7 +69,7 @@ export function App() {
       for (const sym of Object.keys(acc.positions)) set.add(sym);
     }
     set.add(selectedSymbol);
-    for (const item of US_STOCK_CATALOG.slice(0, 12)) {
+    for (const item of US_STOCK_CATALOG.slice(0, 18)) {
       set.add(item.symbol);
     }
     return Array.from(set);
@@ -81,10 +81,13 @@ export function App() {
     if (symbols.length === 0) return;
     setIsRefreshingQuotes(true);
     try {
-      const batch = await fetchQuotesWithFallback(symbols);
-      setQuotes((prev) => ({ ...prev, ...batch.quotes }));
-      setQuoteSource(batch.source);
-      setLastQuoteAt(batch.fetchedAt);
+      const batch = await fetchLiveQuotes(symbols);
+      if (Object.keys(batch.quotes).length > 0) {
+        setQuotes((prev) => ({ ...prev, ...batch.quotes }));
+        setLastQuoteAt(batch.fetchedAt);
+      }
+      setQuoteStatus(batch.status);
+      setQuoteError(batch.error ?? null);
     } finally {
       setIsRefreshingQuotes(false);
     }
@@ -136,10 +139,7 @@ export function App() {
     [activeAccount, quotes],
   );
 
-  const selectedQuote = useMemo(
-    () => quotes[selectedSymbol] ?? buildDeterministicMockQuote(selectedSymbol),
-    [quotes, selectedSymbol],
-  );
+  const selectedQuote = quotes[selectedSymbol] ?? null;
 
   function handleEnterAccount(id: AccountId) {
     persistLedger((prev) => ({
@@ -174,10 +174,6 @@ export function App() {
     if (!clean) return;
     setSelectedSymbol(clean);
     if (!quotes[clean]) {
-      setQuotes((prev) => ({
-        ...prev,
-        [clean]: buildDeterministicMockQuote(clean),
-      }));
       void refreshQuotes([clean]);
     }
   }
@@ -261,7 +257,7 @@ export function App() {
       <LandingHero
         accounts={ledger.accounts}
         quotes={quotes}
-        quoteSource={quoteSource}
+        quoteStatus={quoteStatus}
         onSelectAccount={handleEnterAccount}
       />
     );
@@ -269,6 +265,24 @@ export function App() {
 
   const desktopTab: Exclude<WorkspaceTab, 'trade'> =
     activeTab === 'trade' ? 'holdings' : activeTab;
+
+  const statusPillClass =
+    quoteStatus === 'live'
+      ? 'is-live'
+      : quoteStatus === 'loading'
+        ? 'is-loading'
+        : quoteStatus === 'partial'
+          ? 'is-partial'
+          : 'is-error';
+
+  const statusLabel =
+    quoteStatus === 'live'
+      ? '延遲報價'
+      : quoteStatus === 'loading'
+        ? '載入報價中…'
+        : quoteStatus === 'partial'
+          ? '部分報價不可用'
+          : '報價暫時不可用';
 
   return (
     <div className="workspace-shell">
@@ -307,14 +321,17 @@ export function App() {
         </div>
 
         <div className="ws-header-right">
-          <div className={`quote-status-pill ${quoteSource === 'yahoo-delayed' ? 'is-live' : 'is-mock'}`}>
+          <div
+            className={`quote-status-pill ${statusPillClass}`}
+            title={quoteError ?? '美股真實延遲市場報價'}
+          >
             <span className="status-dot" />
-            <span className="quote-status-text">
-              {quoteSource === 'yahoo-delayed' ? '延遲報價' : '模擬報價'}
-            </span>
-            <span className="quote-status-time mono hide-lg">
-              {formatTimestampHk(lastQuoteAt).slice(-8)}
-            </span>
+            <span className="quote-status-text">{statusLabel}</span>
+            {lastQuoteAt && quoteStatus !== 'unavailable' ? (
+              <span className="quote-status-time mono hide-lg">
+                {formatTimestampHk(lastQuoteAt).slice(-8)}
+              </span>
+            ) : null}
           </div>
 
           <button
@@ -349,6 +366,27 @@ export function App() {
       </div>
 
       <main className="ws-main">
+        {quoteStatus === 'unavailable' ? (
+          <div className="quote-error-banner" role="alert">
+            <div className="quote-error-banner-text">
+              <AlertTriangle size={16} />
+              <span>
+                <strong>報價暫時不可用</strong>
+                {quoteError ? ` — ${quoteError}` : ' — 無法從市場數據源取得即時／延遲報價，系統不會以虛假價格替代。'}
+              </span>
+            </div>
+            <button
+              type="button"
+              className="btn-ghost btn-sm"
+              onClick={() => void refreshQuotes(trackedSymbols)}
+              disabled={isRefreshingQuotes}
+            >
+              <RefreshCw size={13} className={isRefreshingQuotes ? 'spin' : ''} />
+              重新載入報價
+            </button>
+          </div>
+        ) : null}
+
         <PortfolioSummary
           accountId={ledger.activeAccountId}
           valuation={valuation}
@@ -449,6 +487,7 @@ export function App() {
                     holdings={valuation.holdings}
                     quickSymbols={activeAccount.watchlist}
                     selectedSymbol={selectedSymbol}
+                    isQuoteLoading={isRefreshingQuotes}
                     onQuickTrade={handleQuickTrade}
                   />
                 ) : null}
@@ -458,6 +497,7 @@ export function App() {
                     watchlist={activeAccount.watchlist}
                     quotes={quotes}
                     selectedSymbol={selectedSymbol}
+                    isQuoteLoading={isRefreshingQuotes}
                     onSelectTrade={handleQuickTrade}
                     onToggleWatchlist={handleToggleWatchlist}
                   />
@@ -485,6 +525,8 @@ export function App() {
               side={orderSide}
               quote={selectedQuote}
               isQuoteLoading={isRefreshingQuotes}
+              quoteError={quoteError}
+              onRetryQuote={() => void refreshQuotes([selectedSymbol])}
               onSelectSymbol={handleSelectSymbol}
               onChangeSide={setOrderSide}
               onToggleWatchlist={handleToggleWatchlist}
@@ -499,9 +541,9 @@ export function App() {
           紙盤 PaperDesk · 虛擬投資／模擬交易平台（非真實券商、無存款、無真實資金交易）
         </span>
         <span className="mono">
-          {quoteSource === 'yahoo-delayed'
-            ? '市場數據：Yahoo Finance 免費延遲報價（離線自動切換模擬基準）'
-            : '市場數據：離線確定性模擬基準報價'}
+          {quoteStatus === 'unavailable'
+            ? '市場數據：報價暫時不可用（絕不以虛假價格替代）'
+            : '市場數據：美股真實延遲報價（CNBC / Yahoo / Nasdaq 多源備援）'}
         </span>
       </footer>
 

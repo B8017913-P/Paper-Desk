@@ -1,4 +1,3 @@
-import { buildDeterministicMockQuote } from '../data/symbols';
 import type {
   AccountState,
   AccountValuation,
@@ -23,13 +22,18 @@ export function normalizeTicker(raw: string): string {
 
 export function executeMarketOrder(params: {
   account: AccountState;
-  quote: StockQuote;
+  quote: StockQuote | null;
   side: OrderSide;
   shares: number;
   now?: number;
 }): TradeResult {
   const { account, quote, side } = params;
   const now = params.now ?? Date.now();
+
+  if (!quote) {
+    return { ok: false, error: '報價暫時不可用，暫時無法執行模擬下單，請刷新報價後再試。' };
+  }
+
   const symbol = normalizeTicker(quote.symbol);
 
   if (!symbol || !/^[A-Z]{1,5}(\.[A-Z]{1,2})?$/.test(symbol)) {
@@ -37,7 +41,7 @@ export function executeMarketOrder(params: {
   }
 
   if (!Number.isFinite(quote.price) || quote.price <= 0) {
-    return { ok: false, error: '暫時未能取得有效報價，請稍後重試。' };
+    return { ok: false, error: '報價暫時不可用，請稍後重試。' };
   }
 
   const shares = roundShares(params.shares);
@@ -156,15 +160,22 @@ export function evaluateAccount(
   const positionList = Object.values(account.positions);
   let marketValue = 0;
   let totalCostBasis = 0;
+  let hasAllLiveQuotes = true;
 
   const rawHoldings = positionList.map((position) => {
-    const quote =
-      quotes[position.symbol] ?? buildDeterministicMockQuote(position.symbol, position.name);
-    const mv = roundMoney(position.shares * quote.price);
+    const quote = quotes[position.symbol] ?? null;
+    const hasLiveQuote = Boolean(quote && Number.isFinite(quote.price) && quote.price > 0);
+    if (!hasLiveQuote) {
+      hasAllLiveQuotes = false;
+    }
+
     const costBasis = roundMoney(position.shares * position.avgCost);
-    const unrealizedPnl = roundMoney(mv - costBasis);
+    const mv = hasLiveQuote && quote ? roundMoney(position.shares * quote.price) : costBasis;
+    const unrealizedPnl = hasLiveQuote ? roundMoney(mv - costBasis) : 0;
     const unrealizedPnlPercent =
-      costBasis > 0 ? Number(((unrealizedPnl / costBasis) * 100).toFixed(2)) : 0;
+      hasLiveQuote && costBasis > 0
+        ? Number(((unrealizedPnl / costBasis) * 100).toFixed(2))
+        : 0;
 
     marketValue = roundMoney(marketValue + mv);
     totalCostBasis = roundMoney(totalCostBasis + costBasis);
@@ -172,6 +183,7 @@ export function evaluateAccount(
     return {
       position,
       quote,
+      hasLiveQuote,
       marketValue: mv,
       costBasis,
       unrealizedPnl,
@@ -205,6 +217,7 @@ export function evaluateAccount(
     realizedPnl: roundMoney(account.realizedPnl),
     totalPnl,
     totalPnlPercent,
+    hasAllLiveQuotes,
     holdings,
   };
 }

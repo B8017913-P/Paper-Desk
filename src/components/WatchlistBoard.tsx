@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Star } from 'lucide-react';
-import { STOCK_CATALOG_MAP, US_STOCK_CATALOG, buildDeterministicMockQuote } from '../data/symbols';
+import { STOCK_CATALOG_MAP, US_STOCK_CATALOG } from '../data/symbols';
 import { formatPercent, formatUsd } from '../lib/tradingEngine';
 import type { OrderSide, StockQuote } from '../types/trading';
 import { Sparkline } from './Sparkline';
@@ -9,6 +9,7 @@ interface WatchlistBoardProps {
   watchlist: string[];
   quotes: Record<string, StockQuote>;
   selectedSymbol: string;
+  isQuoteLoading: boolean;
   onSelectTrade: (symbol: string, side: OrderSide) => void;
   onToggleWatchlist: (symbol: string) => void;
 }
@@ -19,6 +20,7 @@ export function WatchlistBoard({
   watchlist,
   quotes,
   selectedSymbol,
+  isQuoteLoading,
   onSelectTrade,
   onToggleWatchlist,
 }: WatchlistBoardProps) {
@@ -62,7 +64,7 @@ export function WatchlistBoard({
               <th style={{ width: 38 }} aria-label="自選" />
               <th>股票</th>
               <th className="hide-sm">板塊</th>
-              <th className="num hide-xs">5 日走勢</th>
+              <th className="num hide-xs">走勢</th>
               <th className="num">最新價</th>
               <th className="num">漲跌幅</th>
               <th className="num">下單</th>
@@ -70,11 +72,18 @@ export function WatchlistBoard({
           </thead>
           <tbody>
             {symbols.map((sym) => {
-              const quote = quotes[sym] ?? buildDeterministicMockQuote(sym);
+              const quote = quotes[sym] ?? null;
               const meta = STOCK_CATALOG_MAP[sym];
               const isWatched = watchSet.has(sym);
               const isSelected = selectedSymbol === sym;
-              const positive = quote.changePercent >= 0;
+              const positive = (quote?.changePercent ?? 0) >= 0;
+              const displayName = quote
+                ? meta?.zhName
+                  ? `${meta.zhName} · ${quote.name}`
+                  : quote.name
+                : meta
+                  ? `${meta.zhName} · ${meta.name}`
+                  : sym;
 
               return (
                 <tr
@@ -100,19 +109,35 @@ export function WatchlistBoard({
                   <td>
                     <div className="cell-symbol">
                       <span className="ticker-code mono">{sym}</span>
-                      <span className="ticker-name">
-                        {meta?.zhName ? `${meta.zhName} · ${quote.name}` : quote.name}
-                      </span>
+                      <span className="ticker-name">{displayName}</span>
                     </div>
                   </td>
-                  <td className="hide-sm muted-cell">{meta?.sector ?? quote.exchange}</td>
+                  <td className="hide-sm muted-cell">{meta?.sector ?? quote?.exchange ?? 'US'}</td>
                   <td className="num hide-xs">
-                    <Sparkline points={quote.sparkline} positive={positive} width={76} height={24} />
+                    {quote ? (
+                      <Sparkline points={quote.sparkline} positive={positive} width={76} height={24} />
+                    ) : (
+                      <span className="text-muted mono">—</span>
+                    )}
                   </td>
-                  <td className="num mono strong">{formatUsd(quote.price)}</td>
-                  <td className={`num mono ${positive ? 'text-up' : 'text-down'}`}>
-                    <div>{formatPercent(quote.changePercent)}</div>
-                    <div className="sub-num">{formatUsd(quote.change, { signed: true })}</div>
+                  <td className="num mono strong">
+                    {quote ? (
+                      formatUsd(quote.price)
+                    ) : (
+                      <span className="quote-na-label">
+                        {isQuoteLoading ? '載入中…' : '報價暫時不可用'}
+                      </span>
+                    )}
+                  </td>
+                  <td className={`num mono ${quote ? (positive ? 'text-up' : 'text-down') : 'text-muted'}`}>
+                    {quote ? (
+                      <>
+                        <div>{formatPercent(quote.changePercent)}</div>
+                        <div className="sub-num">{formatUsd(quote.change, { signed: true })}</div>
+                      </>
+                    ) : (
+                      <span>—</span>
+                    )}
                   </td>
                   <td
                     className="num"

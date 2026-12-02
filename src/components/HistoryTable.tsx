@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { History } from 'lucide-react';
 import { STOCK_CATALOG_MAP } from '../data/symbols';
+import { formatQuoteSourceLabel } from '../lib/marketData';
 import { formatShares, formatTimestampHk, formatUsd } from '../lib/tradingEngine';
 import type { OrderSide, TradeFill } from '../types/trading';
 
@@ -112,9 +113,7 @@ export function HistoryTable({ accountName, fills, onSelectSymbol }: HistoryTabl
                       : formatUsd(fill.realizedPnl, { signed: true })}
                   </td>
                   <td className="num">
-                    <span className="source-mini">
-                      {fill.quoteSource === 'yahoo-delayed' ? '延遲報價' : '模擬報價'}
-                    </span>
+                    <span className="source-mini">{formatQuoteSourceLabel(fill.quoteSource)}</span>
                   </td>
                 </tr>
               );

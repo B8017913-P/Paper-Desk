@@ -1,13 +1,12 @@
-import {
-  STOCK_CATALOG_MAP,
-  US_STOCK_CATALOG,
-  buildDeterministicMockQuote,
-} from '../data/symbols';
+import { STOCK_CATALOG_MAP, US_STOCK_CATALOG } from '../data/symbols';
 import type { QuoteSource, SearchSuggestion, StockQuote } from '../types/trading';
 
 interface QuotesApiResponse {
   quotes?: Record<string, StockQuote>;
+  unavailable?: string[];
+  providers?: QuoteSource[];
   fetchedAt?: number;
+  error?: string;
 }
 
 interface SearchApiResponse {
@@ -16,22 +15,32 @@ interface SearchApiResponse {
 
 export interface QuoteBatchResult {
   quotes: Record<string, StockQuote>;
-  source: QuoteSource;
+  unavailable: string[];
+  status: 'live' | 'partial' | 'unavailable';
   fetchedAt: number;
+  error?: string;
 }
 
-export function getInitialMockQuotes(symbols: string[]): Record<string, StockQuote> {
-  const result: Record<string, StockQuote> = {};
-  for (const sym of symbols) {
-    const clean = sym.trim().toUpperCase().replace('-', '.');
-    if (clean) {
-      result[clean] = buildDeterministicMockQuote(clean);
-    }
-  }
-  return result;
+const CLIENT_BATCH_SIZE = 20;
+const CLIENT_TIMEOUT_MS = 10_000;
+
+function isValidQuoteSource(value: unknown): value is QuoteSource {
+  return (
+    value === 'cnbc-delayed' ||
+    value === 'yahoo-delayed' ||
+    value === 'nasdaq-delayed'
+  );
 }
 
-export async function fetchQuotesWithFallback(rawSymbols: string[]): Promise<QuoteBatchResult> {
+export function formatQuoteSourceLabel(source: string): string {
+  if (source === 'cnbc-delayed') return '延遲報價 · CNBC';
+  if (source === 'yahoo-delayed') return '延遲報價 · Yahoo';
+  if (source === 'nasdaq-delayed') return '延遲報價 · Nasdaq';
+  if (source === 'mock-deterministic') return '舊版模擬報價';
+  return '延遲報價';
+}
+
+export async function fetchLiveQuotes(rawSymbols: string[]): Promise<QuoteBatchResult> {
   const uniqueSymbols = Array.from(
     new Set(
       rawSymbols
@@ -40,23 +49,27 @@ export async function fetchQuotesWithFallback(rawSymbols: string[]): Promise<Quo
     ),
   );
 
-  const fallbackQuotes = getInitialMockQuotes(uniqueSymbols);
   if (uniqueSymbols.length === 0) {
-    return { quotes: {}, source: 'mock-deterministic', fetchedAt: Date.now() };
+    return {
+      quotes: {},
+      unavailable: [],
+      status: 'live',
+      fetchedAt: Date.now(),
+    };
   }
 
   const chunks: string[][] = [];
-  for (let i = 0; i < uniqueSymbols.length; i += 18) {
-    chunks.push(uniqueSymbols.slice(i, i + 18));
+  for (let i = 0; i < uniqueSymbols.length; i += CLIENT_BATCH_SIZE) {
+    chunks.push(uniqueSymbols.slice(i, i + CLIENT_BATCH_SIZE));
   }
 
-  let liveCount = 0;
-  const merged: Record<string, StockQuote> = { ...fallbackQuotes };
+  const liveQuotes: Record<string, StockQuote> = {};
+  let lastError: string | undefined;
 
   await Promise.all(
     chunks.map(async (chunk) => {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 5000);
+      const timer = setTimeout(() => controller.abort(), CLIENT_TIMEOUT_MS);
       try {
         const params = new URLSearchParams({ symbols: chunk.join(',') });
         const response = await fetch(`/api/quotes?${params.toString()}`, {
@@ -64,37 +77,77 @@ export async function fetchQuotesWithFallback(rawSymbols: string[]): Promise<Quo
           signal: controller.signal,
           headers: { Accept: 'application/json' },
         });
+
+        let data: QuotesApiResponse | null = null;
+        try {
+          data = (await response.json()) as QuotesApiResponse;
+        } catch {
+          data = null;
+        }
+
         if (!response.ok) {
+          lastError = data?.error || `報價服務回應異常（HTTP ${response.status}）`;
           return;
         }
-        const data = (await response.json()) as QuotesApiResponse;
-        if (!data.quotes) {
+        if (!data?.quotes || typeof data.quotes !== 'object') {
+          lastError = data?.error || '報價暫時不可用，伺服器回傳格式異常。';
           return;
         }
 
         for (const [sym, quote] of Object.entries(data.quotes)) {
-          if (quote && typeof quote.price === 'number' && quote.price > 0) {
+          if (
+            quote &&
+            typeof quote.price === 'number' &&
+            Number.isFinite(quote.price) &&
+            quote.price > 0
+          ) {
             const meta = STOCK_CATALOG_MAP[sym];
-            merged[sym] = {
+            liveQuotes[sym] = {
               ...quote,
               zhName: meta?.zhName,
-              source: 'yahoo-delayed',
+              source: isValidQuoteSource(quote.source) ? quote.source : 'yahoo-delayed',
             };
-            liveCount += 1;
           }
         }
-      } catch {
-        // Offline or static-only host; deterministic mock quotes remain active.
+
+        if (data.error) {
+          lastError = data.error;
+        }
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          lastError = '報價請求逾時，請稍後重試。';
+        } else {
+          lastError = '無法連線至報價服務，報價暫時不可用。';
+        }
       } finally {
         clearTimeout(timer);
       }
     }),
   );
 
+  const unavailable = uniqueSymbols.filter((sym) => !liveQuotes[sym]);
+  const liveCount = Object.keys(liveQuotes).length;
+
+  let status: QuoteBatchResult['status'];
+  if (liveCount === 0) {
+    status = 'unavailable';
+  } else if (unavailable.length > 0) {
+    status = 'partial';
+  } else {
+    status = 'live';
+  }
+
   return {
-    quotes: merged,
-    source: liveCount > 0 ? 'yahoo-delayed' : 'mock-deterministic',
+    quotes: liveQuotes,
+    unavailable,
+    status,
     fetchedAt: Date.now(),
+    error:
+      status === 'unavailable'
+        ? lastError ?? '報價暫時不可用，上游市場數據源暫無回應。'
+        : status === 'partial'
+          ? `部分代號報價暫時不可用：${unavailable.slice(0, 5).join(', ')}${unavailable.length > 5 ? '…' : ''}`
+          : undefined,
   };
 }
 

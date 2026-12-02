@@ -12,7 +12,7 @@
 ## 功能特點
 
 - **四帳戶獨立運作**：隨時切換帳戶，各自計算可用現金、持倉市值、未實現與已實現盈虧。
-- **美股報價與搜尋**：透過 `/api/quotes` 及 `/api/search` 取得 Yahoo Finance 免費延遲美股報價；若離線或無法連線，自動切換至確定性模擬報價確保離線可用。
+- **美股報價與搜尋**：透過 `/api/quotes`（單次最多 20 隻代號）及 `/api/search` 取得真實美股延遲報價（CNBC 批量接口優先，自動備援 Yahoo Finance 與 Nasdaq）；若上游報價暫時不可用，系統會明確提示「報價暫時不可用」並暫停下單，絕不以虛假模擬價格替代。
 - **市價盤模擬下單**：支援按股數或按金額下單，提供快捷倉位比例鍵及即時現金／持倉校驗。
 - **本機持久化**：MVP 採用瀏覽器 `localStorage`（封裝於 `src/lib/storage.ts` 的 `PortfolioRepository` 介面，方便日後無痛切換至 Postgres / Cursor `apps-database`）。
 

@@ -2,7 +2,11 @@ export type AccountId = 'duan' | 'thiel' | 'buffett' | 'pelosi';
 
 export type OrderSide = 'BUY' | 'SELL';
 
-export type QuoteSource = 'yahoo-delayed' | 'mock-deterministic';
+export type QuoteSource = 'cnbc-delayed' | 'yahoo-delayed' | 'nasdaq-delayed';
+
+export type LegacyQuoteSource = QuoteSource | 'mock-deterministic';
+
+export type QuoteStatus = 'loading' | 'live' | 'partial' | 'unavailable';
 
 export interface AccountProfile {
   id: AccountId;
@@ -33,7 +37,7 @@ export interface TradeFill {
   price: number;
   total: number;
   realizedPnl: number | null;
-  quoteSource: QuoteSource;
+  quoteSource: LegacyQuoteSource;
   executedAt: number;
 }
 
@@ -61,8 +65,6 @@ export interface StockMeta {
   zhName: string;
   exchange: string;
   sector: string;
-  basePrice: number;
-  baseChangePercent: number;
 }
 
 export interface StockQuote {
@@ -92,7 +94,8 @@ export interface SearchSuggestion {
 
 export interface PositionValuation {
   position: Position;
-  quote: StockQuote;
+  quote: StockQuote | null;
+  hasLiveQuote: boolean;
   marketValue: number;
   costBasis: number;
   unrealizedPnl: number;
@@ -109,6 +112,7 @@ export interface AccountValuation {
   realizedPnl: number;
   totalPnl: number;
   totalPnlPercent: number;
+  hasAllLiveQuotes: boolean;
   holdings: PositionValuation[];
 }
 

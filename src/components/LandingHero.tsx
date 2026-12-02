@@ -1,21 +1,39 @@
 import { ArrowRight, ShieldAlert } from 'lucide-react';
 import { ACCOUNT_PROFILES } from '../data/accounts';
 import { evaluateAccount, formatPercent, formatUsd } from '../lib/tradingEngine';
-import type { AccountId, AccountState, QuoteSource, StockQuote } from '../types/trading';
+import type { AccountId, AccountState, QuoteStatus, StockQuote } from '../types/trading';
 
 interface LandingHeroProps {
   accounts: Record<AccountId, AccountState>;
   quotes: Record<string, StockQuote>;
-  quoteSource: QuoteSource;
+  quoteStatus: QuoteStatus;
   onSelectAccount: (id: AccountId) => void;
 }
 
 export function LandingHero({
   accounts,
   quotes,
-  quoteSource,
+  quoteStatus,
   onSelectAccount,
 }: LandingHeroProps) {
+  const pillClass =
+    quoteStatus === 'live'
+      ? 'pill-live'
+      : quoteStatus === 'loading'
+        ? 'pill-loading'
+        : quoteStatus === 'partial'
+          ? 'pill-partial'
+          : 'pill-error';
+
+  const pillText =
+    quoteStatus === 'live'
+      ? '美股延遲報價'
+      : quoteStatus === 'loading'
+        ? '載入報價中…'
+        : quoteStatus === 'partial'
+          ? '部分報價暫時不可用'
+          : '報價暫時不可用';
+
   return (
     <div className="hero-shell">
       <div className="hero-backdrop" aria-hidden="true" />
@@ -37,9 +55,9 @@ export function LandingHero({
             <ShieldAlert size={13} />
             虛擬投資／模擬交易
           </span>
-          <span className={`pill ${quoteSource === 'yahoo-delayed' ? 'pill-live' : 'pill-mock'}`}>
+          <span className={`pill ${pillClass}`}>
             <span className="status-dot" />
-            {quoteSource === 'yahoo-delayed' ? '美股延遲報價' : '離線模擬報價'}
+            {pillText}
           </span>
         </div>
       </header>
@@ -132,7 +150,7 @@ export function LandingHero({
 
       <footer className="hero-footer">
         <span>聲明：本平台僅供虛擬投資與模擬交易練習，非持牌券商，不涉及真實資金或存款。</span>
-        <span className="mono">數據儲存於本機瀏覽器 localStorage · 支援離線模擬報價</span>
+        <span className="mono">數據儲存於本機瀏覽器 localStorage · 真實美股延遲報價</span>
       </footer>
     </div>
   );

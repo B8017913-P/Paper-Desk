@@ -1,7 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDownRight, ArrowUpRight, Search, ShieldAlert, Star } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowDownRight,
+  ArrowUpRight,
+  RefreshCw,
+  Search,
+  ShieldAlert,
+  Star,
+} from 'lucide-react';
 import { STOCK_CATALOG_MAP } from '../data/symbols';
-import { searchLocalCatalog, searchSymbolsHybrid } from '../lib/marketData';
+import { formatQuoteSourceLabel, searchLocalCatalog, searchSymbolsHybrid } from '../lib/marketData';
 import { formatPercent, formatShares, formatUsd, normalizeTicker } from '../lib/tradingEngine';
 import type {
   AccountState,
@@ -16,8 +24,10 @@ interface TradeTicketProps {
   account: AccountState;
   selectedSymbol: string;
   side: OrderSide;
-  quote: StockQuote;
+  quote: StockQuote | null;
   isQuoteLoading: boolean;
+  quoteError: string | null;
+  onRetryQuote: () => void;
   onSelectSymbol: (symbol: string) => void;
   onChangeSide: (side: OrderSide) => void;
   onToggleWatchlist: (symbol: string) => void;
@@ -33,6 +43,8 @@ export function TradeTicket({
   side,
   quote,
   isQuoteLoading,
+  quoteError,
+  onRetryQuote,
   onSelectSymbol,
   onChangeSide,
   onToggleWatchlist,
@@ -50,6 +62,7 @@ export function TradeTicket({
   const heldShares = position?.shares ?? 0;
   const isWatched = account.watchlist.includes(selectedSymbol);
   const meta = STOCK_CATALOG_MAP[selectedSymbol];
+  const quotePrice = quote?.price ?? 0;
 
   useEffect(() => {
     setSubmitError(null);
@@ -92,23 +105,29 @@ export function TradeTicket({
   }, [rawInput]);
 
   const computedShares = useMemo(() => {
-    if (numericValue <= 0 || quote.price <= 0) return 0;
+    if (numericValue <= 0 || quotePrice <= 0) return 0;
     if (inputMode === 'shares') {
       return Math.round(numericValue * 10000) / 10000;
     }
-    return Math.floor((numericValue / quote.price) * 10000) / 10000;
-  }, [numericValue, inputMode, quote.price]);
+    return Math.floor((numericValue / quotePrice) * 10000) / 10000;
+  }, [numericValue, inputMode, quotePrice]);
 
   const estimatedTotal = useMemo(() => {
-    return Math.round(computedShares * quote.price * 100) / 100;
-  }, [computedShares, quote.price]);
+    if (quotePrice <= 0) return 0;
+    return Math.round(computedShares * quotePrice * 100) / 100;
+  }, [computedShares, quotePrice]);
 
   const maxBuyShares = useMemo(() => {
-    if (quote.price <= 0) return 0;
-    return Math.floor(account.cash / quote.price);
-  }, [account.cash, quote.price]);
+    if (quotePrice <= 0) return 0;
+    return Math.floor(account.cash / quotePrice);
+  }, [account.cash, quotePrice]);
 
   const validationError = useMemo(() => {
+    if (!quote || quote.price <= 0) {
+      return isQuoteLoading
+        ? `正在取得 ${selectedSymbol} 最新報價…`
+        : `${selectedSymbol} 報價暫時不可用，暫停模擬下單，請刷新重試。`;
+    }
     if (side === 'SELL' && heldShares <= 0) {
       return `${accountName} 目前未持有 ${selectedSymbol}，請先買入或切換持倉股。`;
     }
@@ -122,14 +141,24 @@ export function TradeTicket({
       return `超出可沽持倉（最多可沽 ${formatShares(heldShares)} 股）。`;
     }
     return null;
-  }, [side, heldShares, accountName, selectedSymbol, computedShares, estimatedTotal, account.cash]);
+  }, [
+    quote,
+    isQuoteLoading,
+    side,
+    heldShares,
+    accountName,
+    selectedSymbol,
+    computedShares,
+    estimatedTotal,
+    account.cash,
+  ]);
 
   const postTradeCash =
     side === 'BUY'
       ? Math.max(0, account.cash - estimatedTotal)
       : account.cash + estimatedTotal;
 
-  const positive = quote.changePercent >= 0;
+  const positive = (quote?.changePercent ?? 0) >= 0;
 
   function pickSymbol(sym: string) {
     const clean = normalizeTicker(sym);
@@ -161,9 +190,9 @@ export function TradeTicket({
       setRawInput(String(preset.shares));
       return;
     }
-    if (preset.cashRatio !== undefined && quote.price > 0) {
+    if (preset.cashRatio !== undefined && quotePrice > 0) {
       const targetCash = account.cash * preset.cashRatio;
-      const qty = Math.max(1, Math.floor(targetCash / quote.price));
+      const qty = Math.max(1, Math.floor(targetCash / quotePrice));
       setRawInput(String(Math.min(qty, maxBuyShares)));
     }
   }
@@ -194,6 +223,16 @@ export function TradeTicket({
       }
     }
   }
+
+  const displayName = quote
+    ? meta?.zhName
+      ? `${meta.zhName} · ${quote.name}`
+      : quote.name
+    : meta
+      ? `${meta.zhName} · ${meta.name}`
+      : selectedSymbol;
+
+  const displayExchange = quote?.exchange ?? meta?.exchange ?? 'US';
 
   return (
     <aside className="ticket-card" aria-label="模擬下單面板">
@@ -287,21 +326,23 @@ export function TradeTicket({
         <div className="quote-box-head">
           <div>
             <div className="quote-symbol-row">
-              <span className="quote-symbol mono">{quote.symbol}</span>
-              <span className="quote-exchange mono">{quote.exchange}</span>
-              <span className="quote-source-tag">
-                {quote.source === 'yahoo-delayed' ? '延遲報價' : '模擬報價'}
+              <span className="quote-symbol mono">{selectedSymbol}</span>
+              <span className="quote-exchange mono">{displayExchange}</span>
+              <span className={`quote-source-tag ${!quote && !isQuoteLoading ? 'is-error' : ''}`}>
+                {quote
+                  ? formatQuoteSourceLabel(quote.source)
+                  : isQuoteLoading
+                    ? '載入報價中…'
+                    : '報價暫時不可用'}
               </span>
             </div>
-            <div className="quote-company">
-              {meta?.zhName ? `${meta.zhName} · ${quote.name}` : quote.name}
-            </div>
+            <div className="quote-company">{displayName}</div>
           </div>
 
           <button
             type="button"
             className={`star-btn ${isWatched ? 'is-starred' : ''}`}
-            onClick={() => onToggleWatchlist(quote.symbol)}
+            onClick={() => onToggleWatchlist(selectedSymbol)}
             aria-label={isWatched ? '移出自選股' : '加入自選股'}
             title={isWatched ? '移出自選股' : '加入自選股'}
           >
@@ -309,24 +350,50 @@ export function TradeTicket({
           </button>
         </div>
 
-        <div className="quote-price-row">
-          <div>
-            <div className={`quote-price mono ${isQuoteLoading ? 'is-pulse' : ''}`}>
-              {formatUsd(quote.price)}
+        {quote ? (
+          <>
+            <div className="quote-price-row">
+              <div>
+                <div className={`quote-price mono ${isQuoteLoading ? 'is-pulse' : ''}`}>
+                  {formatUsd(quote.price)}
+                </div>
+                <div className={`quote-change mono ${positive ? 'text-up' : 'text-down'}`}>
+                  {positive ? <ArrowUpRight size={14} /> : <ArrowDownRight size={14} />}
+                  {formatUsd(quote.change, { signed: true })} ({formatPercent(quote.changePercent)})
+                </div>
+              </div>
+              <Sparkline points={quote.sparkline} positive={positive} width={96} height={36} />
             </div>
-            <div className={`quote-change mono ${positive ? 'text-up' : 'text-down'}`}>
-              {positive ? <ArrowUpRight size={14} /> : <ArrowDownRight size={14} />}
-              {formatUsd(quote.change, { signed: true })} ({formatPercent(quote.changePercent)})
-            </div>
-          </div>
-          <Sparkline points={quote.sparkline} positive={positive} width={96} height={36} />
-        </div>
 
-        <div className="quote-stats mono">
-          <span>日高 {formatUsd(quote.dayHigh)}</span>
-          <span>日低 {formatUsd(quote.dayLow)}</span>
-          <span>昨收 {formatUsd(quote.previousClose)}</span>
-        </div>
+            <div className="quote-stats mono">
+              <span>日高 {formatUsd(quote.dayHigh)}</span>
+              <span>日低 {formatUsd(quote.dayLow)}</span>
+              <span>昨收 {formatUsd(quote.previousClose)}</span>
+            </div>
+          </>
+        ) : (
+          <div className="quote-unavailable-box" role="status">
+            <div className="quote-unavailable-head">
+              <AlertTriangle size={16} />
+              <span>{isQuoteLoading ? '正在連線取得最新報價…' : '報價暫時不可用'}</span>
+            </div>
+            {!isQuoteLoading ? (
+              <>
+                <p className="quote-unavailable-desc">
+                  {quoteError ?? '無法從上游市場數據源取得此美股價格，系統不會以虛假模擬價替代。'}
+                </p>
+                <button
+                  type="button"
+                  className="btn-ghost btn-sm"
+                  onClick={onRetryQuote}
+                >
+                  <RefreshCw size={13} />
+                  重新取得報價
+                </button>
+              </>
+            ) : null}
+          </div>
+        )}
 
         {position ? (
           <div className="quote-holding-banner">
@@ -486,11 +553,11 @@ export function TradeTicket({
           </div>
           <div className="summary-row">
             <span>預計成交股數</span>
-            <span className="mono">{formatShares(computedShares)} 股</span>
+            <span className="mono">{quote ? `${formatShares(computedShares)} 股` : '—'}</span>
           </div>
           <div className="summary-row">
             <span>最新參考價</span>
-            <span className="mono">{formatUsd(quote.price)}</span>
+            <span className="mono">{quote ? formatUsd(quote.price) : '報價暫時不可用'}</span>
           </div>
           <div className="summary-row">
             <span>模擬手續費</span>
@@ -498,11 +565,11 @@ export function TradeTicket({
           </div>
           <div className="summary-row summary-row-total">
             <span>{side === 'BUY' ? '預計扣減現金' : '預計收回現金'}</span>
-            <span className="mono">{formatUsd(estimatedTotal)}</span>
+            <span className="mono">{quote ? formatUsd(estimatedTotal) : '—'}</span>
           </div>
           <div className="summary-row">
             <span>成交後可用現金</span>
-            <span className="mono">{formatUsd(postTradeCash)}</span>
+            <span className="mono">{quote ? formatUsd(postTradeCash) : formatUsd(account.cash)}</span>
           </div>
         </div>
 
@@ -518,13 +585,13 @@ export function TradeTicket({
           disabled={Boolean(validationError)}
         >
           {side === 'BUY'
-            ? `確認模擬買入 ${quote.symbol}`
-            : `確認模擬沽出 ${quote.symbol}`}
+            ? `確認模擬買入 ${selectedSymbol}`
+            : `確認模擬沽出 ${selectedSymbol}`}
         </button>
 
         <p className="ticket-disclaimer">
           <ShieldAlert size={13} />
-          此為虛擬證券模擬下單，以最新報價即時撮合，不涉及真實資金或真實券商交收。
+          此為虛擬證券模擬下單，以最新市場報價即時撮合，不涉及真實資金或真實券商交收。
         </p>
       </form>
     </aside>
