@@ -28,7 +28,7 @@ export function HistoryTable({ accountName, fills, onSelectSymbol }: HistoryTabl
           <History size={22} />
         </div>
         <h3>{accountName} 暫無成交紀錄</h3>
-        <p>當你在右側下單面板執行模擬買入或沽出後，此帳戶的每筆成交將即時寫入並保存在本機瀏覽器。</p>
+        <p>當你或綁定的 Cursor Project Agent 執行模擬買入或沽出後，此帳戶的每筆成交將即時寫入共享帳本並顯示於此。</p>
       </div>
     );
   }
@@ -98,10 +98,16 @@ export function HistoryTable({ accountName, fills, onSelectSymbol }: HistoryTabl
                   </td>
                   <td>
                     <div className="cell-symbol">
-                      <span className="ticker-code mono">{fill.symbol}</span>
+                      <div className="cell-symbol-top">
+                        <span className="ticker-code mono">{fill.symbol}</span>
+                        {fill.actor?.startsWith('agent:') ? (
+                          <span className="agent-fill-tag mono">API Agent</span>
+                        ) : null}
+                      </div>
                       <span className="ticker-name">
                         {meta?.zhName ? `${meta.zhName} · ${fill.name}` : fill.name}
                       </span>
+                      {fill.note ? <span className="fill-note">{fill.note}</span> : null}
                     </div>
                   </td>
                   <td className="num mono">{formatShares(fill.shares)}</td>

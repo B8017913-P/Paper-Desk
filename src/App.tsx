@@ -3,6 +3,8 @@ import {
   AlertTriangle,
   BriefcaseBusiness,
   CandlestickChart,
+  Cloud,
+  CloudOff,
   History,
   LayoutGrid,
   RefreshCw,
@@ -10,6 +12,7 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { AccountSwitcher } from './components/AccountSwitcher';
+import { ApiSyncModal } from './components/ApiSyncModal';
 import { HistoryTable } from './components/HistoryTable';
 import { HoldingsTable } from './components/HoldingsTable';
 import { LandingHero } from './components/LandingHero';
@@ -30,6 +33,16 @@ import {
   syncAccountUrl,
 } from './lib/accountRouting';
 import { fetchLiveQuotes } from './lib/marketData';
+import {
+  clearStoredApiToken,
+  fetchServerLedger,
+  getStoredApiToken,
+  importServerAccountApi,
+  resetServerAccountApi,
+  setStoredApiToken,
+  submitServerTrade,
+  updateServerWatchlistApi,
+} from './lib/serverLedger';
 import {
   STORAGE_KEY,
   buildAccountSnapshotExport,
@@ -52,6 +65,7 @@ import type {
   OrderSide,
   PersistedLedgerState,
   QuoteStatus,
+  ServerSyncInfo,
   StockQuote,
 } from './types/trading';
 
@@ -60,6 +74,7 @@ type WorkspaceTab = 'holdings' | 'watchlist' | 'history' | 'trade';
 interface PaperDeskWindowBridge {
   storageKey: string;
   schemaVersion: number;
+  getSyncInfo: () => ServerSyncInfo;
   getActiveAccount: () => {
     accountId: AccountId;
     name: string;
@@ -160,10 +175,112 @@ export function App() {
   const [lastQuoteAt, setLastQuoteAt] = useState<number | null>(null);
   const [isRefreshingQuotes, setIsRefreshingQuotes] = useState<boolean>(false);
   const [resetModalOpen, setResetModalOpen] = useState<boolean>(false);
+  const [syncModalOpen, setSyncModalOpen] = useState<boolean>(false);
+  const [isSyncingLedger, setIsSyncingLedger] = useState<boolean>(false);
+  const [hasCustomToken, setHasCustomToken] = useState<boolean>(() => getStoredApiToken() !== '');
+  const [syncInfo, setSyncInfo] = useState<ServerSyncInfo>({
+    status: 'connecting',
+    backend: null,
+    authMode: 'none',
+    boundAccountId: null,
+    lastSyncedAt: null,
+    error: null,
+  });
   const [toast, setToast] = useState<ToastMessage | null>(null);
 
   const activeAccount = ledger.accounts[ledger.activeAccountId];
   const activeProfile = ACCOUNT_MAP[ledger.activeAccountId];
+
+  const syncServerLedger = useCallback(
+    async (options?: { tokenOverride?: string; silent?: boolean }): Promise<{ ok: boolean; error?: string }> => {
+      setIsSyncingLedger(true);
+      try {
+        const result = await fetchServerLedger({ tokenOverride: options?.tokenOverride });
+        if (!result.ok) {
+          setSyncInfo((prev) => ({
+            ...prev,
+            status: result.authRequired ? 'auth-required' : 'error',
+            authMode: result.authRequired ? 'none' : prev.authMode,
+            boundAccountId: result.authRequired ? null : prev.boundAccountId,
+            error: result.error,
+          }));
+          return { ok: false, error: result.error };
+        }
+
+        setSyncInfo({
+          status: 'synced',
+          backend: result.backend,
+          authMode: result.authMode,
+          boundAccountId: result.boundAccountId,
+          lastSyncedAt: result.fetchedAt,
+          error: null,
+        });
+
+        if (result.mode === 'all') {
+          setLedger((prev) => {
+            const next: PersistedLedgerState = {
+              ...prev,
+              schemaVersion: LEDGER_SCHEMA_VERSION,
+              accounts: result.accounts,
+            };
+            portfolioRepository.saveState(next);
+            return next;
+          });
+        } else {
+          setLedger((prev) => {
+            const next: PersistedLedgerState = {
+              ...prev,
+              schemaVersion: LEDGER_SCHEMA_VERSION,
+              activeAccountId: result.accountId,
+              hasEnteredWorkspace: true,
+              accounts: {
+                ...prev.accounts,
+                [result.accountId]: result.account,
+              },
+            };
+            portfolioRepository.saveState(next);
+            return next;
+          });
+          if (result.boundAccountId) {
+            setIsPersonaLocked(true);
+            setView('workspace');
+            syncAccountUrl(result.boundAccountId, { lock: true });
+          }
+        }
+
+        return { ok: true };
+      } finally {
+        setIsSyncingLedger(false);
+      }
+    },
+    [],
+  );
+
+  // Initial server ledger hydration on mount
+  useEffect(() => {
+    void syncServerLedger({ silent: true });
+  }, [syncServerLedger]);
+
+  // Poll shared server ledger every 15s + on window focus so Agent API trades appear live in UI
+  useEffect(() => {
+    if (syncInfo.status !== 'synced') return;
+
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void syncServerLedger({ silent: true });
+      }
+    }, 15_000);
+
+    function handleFocus() {
+      void syncServerLedger({ silent: true });
+    }
+
+    window.addEventListener('focus', handleFocus);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener('focus', handleFocus);
+    };
+  }, [syncInfo.status, syncServerLedger]);
 
   const trackedSymbols = useMemo(() => {
     const set = new Set<string>();
@@ -296,6 +413,7 @@ export function App() {
     window.__PAPERDESK__ = {
       storageKey: STORAGE_KEY,
       schemaVersion: LEDGER_SCHEMA_VERSION,
+      getSyncInfo: () => syncInfo,
       getActiveAccount: () => ({
         accountId: ledger.activeAccountId,
         name: activeProfile.name,
@@ -314,22 +432,51 @@ export function App() {
       },
       exportLedger: () => ledger,
     };
-  }, [ledger, activeAccount, activeProfile.name, isPersonaLocked, valuation, quotes]);
+  }, [ledger, activeAccount, activeProfile.name, isPersonaLocked, valuation, quotes, syncInfo]);
 
   const selectedQuote = quotes[selectedSymbol] ?? null;
 
+  async function handleConnectToken(token: string): Promise<{ ok: boolean; error?: string }> {
+    const res = await syncServerLedger({ tokenOverride: token });
+    if (res.ok) {
+      setStoredApiToken(token);
+      setHasCustomToken(true);
+      setToast({
+        id: `sync-ok-${Date.now()}`,
+        tone: 'buy',
+        title: '已連線至 PaperDesk 伺服器帳本',
+        detail: '本頁現已與 Agent API 共用即時雲端帳本。',
+      });
+    }
+    return res;
+  }
+
+  async function handleClearToken(): Promise<void> {
+    clearStoredApiToken();
+    setHasCustomToken(false);
+    await syncServerLedger({ tokenOverride: '' });
+  }
+
   function handleEnterAccount(id: AccountId) {
-    const latest = portfolioRepository.loadState();
+    if (syncInfo.boundAccountId && id !== syncInfo.boundAccountId) {
+      setToast({
+        id: `bound-lock-${Date.now()}`,
+        tone: 'info',
+        title: `目前金鑰僅限存取「${ACCOUNT_MAP[syncInfo.boundAccountId].name}」(${syncInfo.boundAccountId})`,
+        detail: '如需切換其他帳戶，請於「伺服器帳本」設定改用管理員金鑰或清除單席金鑰。',
+      });
+      return;
+    }
     const nextLedger: PersistedLedgerState = {
-      ...latest,
+      ...ledger,
       activeAccountId: id,
       hasEnteredWorkspace: true,
     };
     portfolioRepository.saveState(nextLedger);
     setLedger(nextLedger);
-    setIsPersonaLocked(false);
+    setIsPersonaLocked(Boolean(syncInfo.boundAccountId));
     setInvalidAccountParam(null);
-    syncAccountUrl(id, { lock: false });
+    syncAccountUrl(id, { lock: Boolean(syncInfo.boundAccountId) });
 
     const firstHolding = Object.keys(nextLedger.accounts[id].positions)[0];
     const firstWatch = nextLedger.accounts[id].watchlist[0] || 'AAPL';
@@ -340,6 +487,15 @@ export function App() {
 
   function handleSwitchAccount(id: AccountId) {
     if (id === ledger.activeAccountId) return;
+    if (syncInfo.boundAccountId && id !== syncInfo.boundAccountId) {
+      setToast({
+        id: `bound-seat-${Date.now()}`,
+        tone: 'info',
+        title: `目前金鑰僅限「${ACCOUNT_MAP[syncInfo.boundAccountId].name}」(${syncInfo.boundAccountId})`,
+        detail: '此單席金鑰不可切換或操作其他帳戶。',
+      });
+      return;
+    }
     if (isPersonaLocked) {
       setToast({
         id: `locked-${Date.now()}`,
@@ -364,6 +520,15 @@ export function App() {
   }
 
   function handleReturnToHero() {
+    if (syncInfo.boundAccountId) {
+      setToast({
+        id: `bound-hero-${Date.now()}`,
+        tone: 'info',
+        title: `已鎖定單席金鑰（${ACCOUNT_MAP[syncInfo.boundAccountId].name}）`,
+        detail: '目前連線僅限操作此席位。',
+      });
+      return;
+    }
     setIsPersonaLocked(false);
     setInvalidAccountParam(null);
     syncAccountUrl(null);
@@ -371,6 +536,15 @@ export function App() {
   }
 
   function handleToggleLock() {
+    if (syncInfo.boundAccountId) {
+      setToast({
+        id: `bound-lock-fixed-${Date.now()}`,
+        tone: 'info',
+        title: `單席金鑰已強制鎖定「${activeProfile.name}」`,
+        detail: '如需操作四席，請改以管理員金鑰或 Cursor 登入連線。',
+      });
+      return;
+    }
     const nextLocked = !isPersonaLocked;
     setIsPersonaLocked(nextLocked);
     syncAccountUrl(ledger.activeAccountId, { lock: nextLocked });
@@ -431,7 +605,7 @@ export function App() {
     });
   }
 
-  function handleImportJson(rawJson: string) {
+  async function handleImportJson(rawJson: string) {
     const parsed = parseAccountSnapshotImport(rawJson, ledger.activeAccountId);
     if (!parsed.ok) {
       setToast({
@@ -439,6 +613,40 @@ export function App() {
         tone: 'sell',
         title: '帳戶 JSON 匯入失敗',
         detail: parsed.error,
+      });
+      return;
+    }
+
+    if (syncInfo.status === 'synced') {
+      const serverRes = await importServerAccountApi(ledger.activeAccountId, {
+        format: 'paperdesk-account-snapshot',
+        schemaVersion: LEDGER_SCHEMA_VERSION,
+        accountId: ledger.activeAccountId,
+        account: parsed.account,
+      });
+      if (!serverRes.ok) {
+        setToast({
+          id: `import-server-err-${Date.now()}`,
+          tone: 'sell',
+          title: '伺服器帳本匯入失敗',
+          detail: serverRes.error,
+        });
+        return;
+      }
+      const updatedLedger = portfolioRepository.saveAccountUpdate(
+        ledger.activeAccountId,
+        serverRes.account,
+        {
+          activeAccountId: ledger.activeAccountId,
+          hasEnteredWorkspace: true,
+        },
+      );
+      setLedger(updatedLedger);
+      setToast({
+        id: `import-ok-${Date.now()}`,
+        tone: 'buy',
+        title: `已匯入並同步「${activeProfile.name}」伺服器帳戶`,
+        detail: `可用現金 ${formatUsd(serverRes.account.cash)} · ${Object.keys(serverRes.account.positions).length} 隻持倉 · ${serverRes.account.fills.length} 筆成交`,
       });
       return;
     }
@@ -455,8 +663,8 @@ export function App() {
     setToast({
       id: `import-ok-${Date.now()}`,
       tone: 'buy',
-      title: `已匯入「${activeProfile.name}」帳戶狀態`,
-      detail: `可用現金 ${formatUsd(parsed.account.cash)} · ${Object.keys(parsed.account.positions).length} 隻持倉 · ${parsed.account.fills.length} 筆成交`,
+      title: `已匯入「${activeProfile.name}」本機快取狀態`,
+      detail: `可用現金 ${formatUsd(parsed.account.cash)} · ${Object.keys(parsed.account.positions).length} 隻持倉（尚未同步伺服器）`,
     });
   }
 
@@ -499,9 +707,75 @@ export function App() {
       },
     );
     setLedger(nextLedger);
+
+    if (syncInfo.status === 'synced') {
+      const targetId = ledger.activeAccountId;
+      void updateServerWatchlistApi({
+        accountId: targetId,
+        action: 'toggle',
+        symbol: clean,
+      }).then((res) => {
+        if (res.ok) {
+          const syncedLedger = portfolioRepository.saveAccountUpdate(targetId, res.account, {
+            activeAccountId: targetId,
+            hasEnteredWorkspace: true,
+          });
+          setLedger(syncedLedger);
+        }
+      });
+    }
   }
 
-  function handleSubmitOrder(side: OrderSide, shares: number): { ok: boolean; error?: string } {
+  async function handleSubmitOrder(
+    side: OrderSide,
+    shares: number,
+  ): Promise<{ ok: boolean; error?: string }> {
+    if (syncInfo.status === 'synced') {
+      const serverResult = await submitServerTrade({
+        accountId: ledger.activeAccountId,
+        side,
+        symbol: selectedSymbol,
+        shares,
+      });
+
+      if (!serverResult.ok) {
+        if (serverResult.authRequired) {
+          setSyncInfo((prev) => ({
+            ...prev,
+            status: 'auth-required',
+            authMode: 'none',
+            error: serverResult.error,
+          }));
+        }
+        return { ok: false, error: serverResult.error };
+      }
+
+      if (serverResult.quote) {
+        const quote = serverResult.quote;
+        setQuotes((prev) => ({ ...prev, [quote.symbol]: quote }));
+      }
+
+      const nextLedger = portfolioRepository.saveAccountUpdate(
+        ledger.activeAccountId,
+        serverResult.account,
+        {
+          activeAccountId: ledger.activeAccountId,
+          hasEnteredWorkspace: true,
+        },
+      );
+      setLedger(nextLedger);
+      setSyncInfo((prev) => ({ ...prev, lastSyncedAt: Date.now() }));
+
+      const fill = serverResult.fill;
+      setToast({
+        id: fill.id,
+        tone: fill.side === 'BUY' ? 'buy' : 'sell',
+        title: `${activeProfile.name} · 模擬${fill.side === 'BUY' ? '買入' : '沽出'}成交（已同步）`,
+        detail: `${fill.symbol} ${formatShares(fill.shares)} 股 @ ${formatUsd(fill.price)}（總額 ${formatUsd(fill.total)}）`,
+      });
+      return { ok: true };
+    }
+
     const result = executeMarketOrder({
       account: activeAccount,
       quote: selectedQuote,
@@ -527,34 +801,66 @@ export function App() {
     setToast({
       id: fill.id,
       tone: fill.side === 'BUY' ? 'buy' : 'sell',
-      title: `${activeProfile.name} · 模擬${fill.side === 'BUY' ? '買入' : '沽出'}成交`,
-      detail: `${fill.symbol} ${formatShares(fill.shares)} 股 @ ${formatUsd(fill.price)}（總額 ${formatUsd(fill.total)}）`,
+      title: `${activeProfile.name} · 本機模擬${fill.side === 'BUY' ? '買入' : '沽出'}成交`,
+      detail: `${fill.symbol} ${formatShares(fill.shares)} 股 @ ${formatUsd(fill.price)}（未連線伺服器，點右上「連接帳本」可共享）`,
     });
 
     return { ok: true };
   }
 
-  function handleConfirmReset() {
+  async function handleConfirmReset() {
+    const targetId = ledger.activeAccountId;
+    if (syncInfo.status === 'synced') {
+      const serverRes = await resetServerAccountApi(targetId);
+      if (!serverRes.ok) {
+        setResetModalOpen(false);
+        setToast({
+          id: `reset-err-${Date.now()}`,
+          tone: 'sell',
+          title: '伺服器重設帳戶失敗',
+          detail: serverRes.error,
+        });
+        return;
+      }
+      const nextLedger = portfolioRepository.saveAccountUpdate(targetId, serverRes.account, {
+        activeAccountId: targetId,
+        hasEnteredWorkspace: true,
+      });
+      setLedger(nextLedger);
+      setResetModalOpen(false);
+      setOrderSide('BUY');
+      setToast({
+        id: `reset-${Date.now()}`,
+        tone: 'info',
+        title: `已重設「${activeProfile.name}」伺服器模擬帳戶`,
+        detail: `可用現金已恢復至 USD ${formatUsd(STARTING_CASH_USD)}，其餘三個帳戶不受影響。`,
+      });
+      return;
+    }
+
     setLedger((prev) => portfolioRepository.resetAccount(prev, prev.activeAccountId));
     setResetModalOpen(false);
     setOrderSide('BUY');
     setToast({
       id: `reset-${Date.now()}`,
       tone: 'info',
-      title: `已重設「${activeProfile.name}」模擬帳戶`,
+      title: `已重設「${activeProfile.name}」本機模擬帳戶`,
       detail: `可用現金已恢復至 USD ${formatUsd(STARTING_CASH_USD)}，其餘帳戶不受影響。`,
     });
   }
 
   if (view === 'hero') {
     return (
-      <LandingHero
-        accounts={ledger.accounts}
-        quotes={quotes}
-        quoteStatus={quoteStatus}
-        invalidAccountParam={invalidAccountParam}
-        onSelectAccount={handleEnterAccount}
-      />
+      <>
+        <LandingHero
+          accounts={ledger.accounts}
+          quotes={quotes}
+          quoteStatus={quoteStatus}
+          invalidAccountParam={invalidAccountParam}
+          onSelectAccount={handleEnterAccount}
+        />
+        <Toast toast={toast} onDismiss={() => setToast(null)} />
+      </>
     );
   }
 
@@ -578,6 +884,24 @@ export function App() {
         : quoteStatus === 'partial'
           ? '部分報價不可用'
           : '報價暫時不可用';
+
+  const syncPillClass =
+    syncInfo.status === 'synced'
+      ? 'is-synced'
+      : syncInfo.status === 'auth-required'
+        ? 'is-auth-required'
+        : '';
+
+  const syncPillLabel =
+    syncInfo.status === 'synced'
+      ? syncInfo.backend === 'postgres'
+        ? '雲端帳本已同步'
+        : '伺服器帳本已同步'
+      : syncInfo.status === 'auth-required'
+        ? '連接伺服器帳本'
+        : syncInfo.status === 'connecting'
+          ? '同步帳本中…'
+          : '帳本暫離線';
 
   return (
     <div className="workspace-shell">
@@ -617,6 +941,16 @@ export function App() {
         </div>
 
         <div className="ws-header-right">
+          <button
+            type="button"
+            className={`sync-pill ${syncPillClass}`}
+            onClick={() => setSyncModalOpen(true)}
+            title="檢視或設定伺服器共享帳本與 Agent API 同步狀態"
+          >
+            {syncInfo.status === 'synced' ? <Cloud size={13} /> : <CloudOff size={13} />}
+            <span>{syncPillLabel}</span>
+          </button>
+
           <div
             className={`quote-status-pill ${statusPillClass}`}
             title={quoteError ?? '美股真實延遲市場報價'}
@@ -633,12 +967,17 @@ export function App() {
           <button
             type="button"
             className="icon-btn"
-            onClick={() => void refreshQuotes(trackedSymbols)}
-            disabled={isRefreshingQuotes}
-            title="刷新最新報價"
-            aria-label="刷新最新報價"
+            onClick={() => {
+              void refreshQuotes(trackedSymbols);
+              if (syncInfo.status === 'synced') {
+                void syncServerLedger({ silent: true });
+              }
+            }}
+            disabled={isRefreshingQuotes || isSyncingLedger}
+            title="刷新最新報價與伺服器帳本"
+            aria-label="刷新最新報價與伺服器帳本"
           >
-            <RefreshCw size={15} className={isRefreshingQuotes ? 'spin' : ''} />
+            <RefreshCw size={15} className={isRefreshingQuotes || isSyncingLedger ? 'spin' : ''} />
           </button>
 
           <button
@@ -694,7 +1033,7 @@ export function App() {
           onCopyDeepLink={() => void handleCopyDeepLink()}
           onToggleLock={handleToggleLock}
           onExportJson={handleExportJson}
-          onImportJson={handleImportJson}
+          onImportJson={(raw) => void handleImportJson(raw)}
           onRequestReset={() => setResetModalOpen(true)}
         />
 
@@ -858,7 +1197,28 @@ export function App() {
         accountName={activeProfile.name}
         open={resetModalOpen}
         onCancel={() => setResetModalOpen(false)}
-        onConfirm={handleConfirmReset}
+        onConfirm={() => void handleConfirmReset()}
+      />
+
+      <ApiSyncModal
+        open={syncModalOpen}
+        syncInfo={syncInfo}
+        hasCustomToken={hasCustomToken}
+        isSyncing={isSyncingLedger}
+        onClose={() => setSyncModalOpen(false)}
+        onSyncNow={async () => {
+          const res = await syncServerLedger();
+          if (res.ok) {
+            setToast({
+              id: `manual-sync-${Date.now()}`,
+              tone: 'info',
+              title: '伺服器帳本已更新',
+              detail: '已同步最新持倉、現金與 Agent 成交紀錄。',
+            });
+          }
+        }}
+        onConnectToken={handleConnectToken}
+        onClearToken={handleClearToken}
       />
     </div>
   );

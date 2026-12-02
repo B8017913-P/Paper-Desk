@@ -31,7 +31,7 @@ interface TradeTicketProps {
   onSelectSymbol: (symbol: string) => void;
   onChangeSide: (side: OrderSide) => void;
   onToggleWatchlist: (symbol: string) => void;
-  onSubmitOrder: (side: OrderSide, shares: number) => { ok: boolean; error?: string };
+  onSubmitOrder: (side: OrderSide, shares: number) => Promise<{ ok: boolean; error?: string }>;
 }
 
 type InputMode = 'shares' | 'amount';
@@ -56,6 +56,7 @@ export function TradeTicket({
   const [inputMode, setInputMode] = useState<InputMode>('shares');
   const [rawInput, setRawInput] = useState('1');
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const searchWrapRef = useRef<HTMLDivElement | null>(null);
 
   const position = account.positions[selectedSymbol];
@@ -213,20 +214,26 @@ export function TradeTicket({
     setRawInput(String(Number.isInteger(qty) ? qty : Number(qty.toFixed(4))));
   }
 
-  function handleSubmit(e: React.FormEvent) {
+  async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (isSubmitting) return;
     if (validationError) {
       setSubmitError(validationError);
       return;
     }
-    const result = onSubmitOrder(side, computedShares);
-    if (!result.ok) {
-      setSubmitError(result.error ?? '下單失敗，請檢查輸入。');
-    } else {
-      setSubmitError(null);
-      if (side === 'SELL' && computedShares >= heldShares - 0.00001) {
-        setRawInput('1');
+    setIsSubmitting(true);
+    try {
+      const result = await onSubmitOrder(side, computedShares);
+      if (!result.ok) {
+        setSubmitError(result.error ?? '下單失敗，請檢查輸入。');
+      } else {
+        setSubmitError(null);
+        if (side === 'SELL' && computedShares >= heldShares - 0.00001) {
+          setRawInput('1');
+        }
       }
+    } finally {
+      setIsSubmitting(false);
     }
   }
 
@@ -412,7 +419,7 @@ export function TradeTicket({
       </div>
 
       {/* Order Form */}
-      <form className="order-form" onSubmit={handleSubmit}>
+      <form className="order-form" onSubmit={(e) => void handleSubmit(e)}>
         <div className="side-toggle" role="group" aria-label="選擇買入或沽出">
           <button
             type="button"
@@ -588,11 +595,13 @@ export function TradeTicket({
         <button
           type="submit"
           className={`btn-submit ${side === 'BUY' ? 'is-buy' : 'is-sell'}`}
-          disabled={Boolean(validationError)}
+          disabled={Boolean(validationError) || isSubmitting}
         >
-          {side === 'BUY'
-            ? `確認模擬買入 ${selectedSymbol}`
-            : `確認模擬沽出 ${selectedSymbol}`}
+          {isSubmitting
+            ? '撮合下單中…'
+            : side === 'BUY'
+              ? `確認模擬買入 ${selectedSymbol}`
+              : `確認模擬沽出 ${selectedSymbol}`}
         </button>
 
         <p className="ticket-disclaimer">

@@ -1,46 +1,22 @@
 export type { AccountId, AccountProfile } from '../../server/accountRegistry';
+export type {
+  AccountState,
+  AccountValuation,
+  LegacyQuoteSource,
+  OrderSide,
+  Position,
+  PositionValuation,
+  QuoteSource,
+  StockQuote,
+  TradeExecutionError,
+  TradeExecutionResult,
+  TradeFill,
+  TradeResult,
+} from '../../server/tradingCore';
 import type { AccountId } from '../../server/accountRegistry';
-
-export type OrderSide = 'BUY' | 'SELL';
-
-export type QuoteSource = 'cnbc-delayed' | 'yahoo-delayed' | 'nasdaq-delayed';
-
-export type LegacyQuoteSource = QuoteSource | 'mock-deterministic';
+import type { AccountState } from '../../server/tradingCore';
 
 export type QuoteStatus = 'loading' | 'live' | 'partial' | 'unavailable';
-
-export interface Position {
-  symbol: string;
-  name: string;
-  shares: number;
-  avgCost: number;
-  updatedAt: number;
-}
-
-export interface TradeFill {
-  id: string;
-  accountId: AccountId;
-  symbol: string;
-  name: string;
-  side: OrderSide;
-  shares: number;
-  price: number;
-  total: number;
-  realizedPnl: number | null;
-  quoteSource: LegacyQuoteSource;
-  executedAt: number;
-}
-
-export interface AccountState {
-  id: AccountId;
-  startingCash: number;
-  cash: number;
-  realizedPnl: number;
-  positions: Record<string, Position>;
-  fills: TradeFill[];
-  watchlist: string[];
-  updatedAt: number;
-}
 
 export interface PersistedLedgerState {
   schemaVersion: 2;
@@ -85,23 +61,6 @@ export interface StockMeta {
   sector: string;
 }
 
-export interface StockQuote {
-  symbol: string;
-  name: string;
-  zhName?: string;
-  exchange: string;
-  currency: string;
-  price: number;
-  previousClose: number;
-  change: number;
-  changePercent: number;
-  dayHigh: number;
-  dayLow: number;
-  sparkline: number[];
-  marketTime: number;
-  source: QuoteSource;
-}
-
 export interface SearchSuggestion {
   symbol: string;
   name: string;
@@ -110,39 +69,15 @@ export interface SearchSuggestion {
   type: string;
 }
 
-export interface PositionValuation {
-  position: Position;
-  quote: StockQuote | null;
-  hasLiveQuote: boolean;
-  marketValue: number;
-  costBasis: number;
-  unrealizedPnl: number;
-  unrealizedPnlPercent: number;
-  weightPercent: number;
-}
+export type ServerSyncStatus = 'connecting' | 'synced' | 'auth-required' | 'error';
 
-export interface AccountValuation {
-  cash: number;
-  marketValue: number;
-  totalEquity: number;
-  startingCash: number;
-  unrealizedPnl: number;
-  realizedPnl: number;
-  totalPnl: number;
-  totalPnlPercent: number;
-  hasAllLiveQuotes: boolean;
-  holdings: PositionValuation[];
-}
+export type ServerAuthMode = 'cursor_person' | 'admin_token' | 'account_token' | 'none';
 
-export interface TradeExecutionResult {
-  ok: true;
-  account: AccountState;
-  fill: TradeFill;
+export interface ServerSyncInfo {
+  status: ServerSyncStatus;
+  backend: 'postgres' | 'pglite' | null;
+  authMode: ServerAuthMode;
+  boundAccountId: AccountId | null;
+  lastSyncedAt: number | null;
+  error: string | null;
 }
-
-export interface TradeExecutionError {
-  ok: false;
-  error: string;
-}
-
-export type TradeResult = TradeExecutionResult | TradeExecutionError;

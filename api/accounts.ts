@@ -8,11 +8,27 @@ import {
   getAccountsRegistryPayload,
   resolveAccountId,
 } from '../server/accountRegistry.js';
+import { getStorageBackend } from '../server/db.js';
+
+const API_CONTRACT = {
+  storage: 'postgres',
+  authHeaders: ['X-PaperDesk-Token', 'Authorization: Bearer <token>'],
+  endpoints: {
+    accounts: 'GET /api/accounts',
+    quotes: 'GET /api/quotes?symbols=AAPL,BRK.B',
+    search: 'GET /api/search?q=AAPL',
+    portfolio: 'GET /api/portfolio?account=<accountId>',
+    trade: 'POST /api/trade',
+    watchlist: 'POST /api/watchlist',
+    reset: 'POST /api/reset',
+  },
+};
 
 export async function GET(request: Request): Promise<Response> {
   try {
     const url = new URL(request.url);
     const rawAccount = url.searchParams.get('account');
+    const storageBackend = getStorageBackend();
 
     if (rawAccount !== null && rawAccount.trim() !== '') {
       if (rawAccount.length > MAX_ACCOUNT_PARAM_LENGTH) {
@@ -53,9 +69,11 @@ export async function GET(request: Request): Promise<Response> {
           app: 'PaperDesk',
           schemaVersion: LEDGER_SCHEMA_VERSION,
           storageKey: STORAGE_KEY,
+          storageBackend,
           exportFormat: 'paperdesk-account-snapshot',
           resolvedFrom: rawAccount.trim(),
           account: getAccountBindingDescriptor(resolved, CANONICAL_APP_ORIGIN),
+          api: API_CONTRACT,
         }),
         {
           status: 200,
@@ -67,13 +85,20 @@ export async function GET(request: Request): Promise<Response> {
       );
     }
 
-    return new Response(JSON.stringify(getAccountsRegistryPayload(CANONICAL_APP_ORIGIN)), {
-      status: 200,
-      headers: {
-        'Content-Type': 'application/json; charset=utf-8',
-        'Cache-Control': 'public, max-age=300, s-maxage=300',
+    return new Response(
+      JSON.stringify({
+        ...getAccountsRegistryPayload(CANONICAL_APP_ORIGIN),
+        storageBackend,
+        api: API_CONTRACT,
+      }),
+      {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'public, max-age=300, s-maxage=300',
+        },
       },
-    });
+    );
   } catch {
     return new Response(JSON.stringify({ error: '無法讀取帳戶設定。' }), {
       status: 500,

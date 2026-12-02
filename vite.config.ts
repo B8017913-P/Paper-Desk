@@ -1,22 +1,30 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
-import {
-  CANONICAL_APP_ORIGIN,
-  LEDGER_SCHEMA_VERSION,
-  MAX_ACCOUNT_PARAM_LENGTH,
-  STORAGE_KEY,
-  VALID_ACCOUNT_IDS,
-  getAccountBindingDescriptor,
-  getAccountsRegistryPayload,
-  resolveAccountId,
-} from './server/accountRegistry';
-import {
-  MAX_SEARCH_PARAM_LENGTH,
-  fetchMarketQuotes,
-  parseSymbolsQueryParam,
-  searchMarketSymbols,
-} from './server/quoteService';
+import * as accountsRoute from './api/accounts';
+import * as portfolioRoute from './api/portfolio';
+import * as quotesRoute from './api/quotes';
+import * as resetRoute from './api/reset';
+import * as searchRoute from './api/search';
+import * as tradeRoute from './api/trade';
+import * as watchlistRoute from './api/watchlist';
+
+type RouteModule = {
+  GET?: (request: Request) => Promise<Response>;
+  POST?: (request: Request) => Promise<Response>;
+};
+
+const API_ROUTES: Record<string, RouteModule> = {
+  '/api/accounts': accountsRoute,
+  '/api/quotes': quotesRoute,
+  '/api/search': searchRoute,
+  '/api/portfolio': portfolioRoute,
+  '/api/trade': tradeRoute,
+  '/api/watchlist': watchlistRoute,
+  '/api/reset': resetRoute,
+};
+
+const MAX_DEV_BODY_BYTES = 1_048_576;
 
 function writeJson(res: ServerResponse, status: number, payload: unknown): void {
   res.statusCode = status;
@@ -25,123 +33,114 @@ function writeJson(res: ServerResponse, status: number, payload: unknown): void 
   res.end(JSON.stringify(payload));
 }
 
-function createMarketApiMiddleware() {
+async function readNodeBody(req: IncomingMessage): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    req.on('data', (chunk: Buffer | string) => {
+      const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
+      total += buf.byteLength;
+      if (total > MAX_DEV_BODY_BYTES) {
+        reject(new Error('BODY_TOO_LARGE'));
+        req.destroy();
+        return;
+      }
+      chunks.push(buf);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+
+async function toWebRequest(req: IncomingMessage, pathnameAndQuery: string): Promise<Request> {
+  const host = req.headers.host || '127.0.0.1:5173';
+  const url = new URL(pathnameAndQuery, `http://${host}`);
+  const headers = new Headers();
+  for (const [key, value] of Object.entries(req.headers)) {
+    if (value === undefined) continue;
+    if (Array.isArray(value)) {
+      headers.set(key, value.join(', '));
+    } else {
+      headers.set(key, value);
+    }
+  }
+
+  const method = (req.method || 'GET').toUpperCase();
+  if (method === 'GET' || method === 'HEAD') {
+    return new Request(url, { method, headers });
+  }
+
+  const bodyBuf = await readNodeBody(req);
+  return new Request(url, {
+    method,
+    headers,
+    body: new Uint8Array(bodyBuf),
+  });
+}
+
+async function sendWebResponse(res: ServerResponse, webRes: Response): Promise<void> {
+  res.statusCode = webRes.status;
+  webRes.headers.forEach((value, key) => {
+    res.setHeader(key, value);
+  });
+  const body = Buffer.from(await webRes.arrayBuffer());
+  res.end(body);
+}
+
+function createPaperDeskApiMiddleware() {
   return async (
     req: IncomingMessage,
     res: ServerResponse,
     next: () => void,
   ): Promise<void> => {
     const rawUrl = req.url ?? '';
-    if (
-      !rawUrl.startsWith('/api/quotes') &&
-      !rawUrl.startsWith('/api/search') &&
-      !rawUrl.startsWith('/api/accounts')
-    ) {
+    if (!rawUrl.startsWith('/api/')) {
       next();
       return;
     }
 
-    if (req.method !== 'GET') {
+    const parsed = new URL(rawUrl, 'http://127.0.0.1');
+    const route = API_ROUTES[parsed.pathname];
+    if (!route) {
+      next();
+      return;
+    }
+
+    const method = (req.method || 'GET').toUpperCase();
+    const handler = method === 'GET' ? route.GET : method === 'POST' ? route.POST : undefined;
+    if (!handler) {
       writeJson(res, 405, { error: 'Method not allowed' });
       return;
     }
 
     try {
-      const parsed = new URL(rawUrl, 'http://127.0.0.1');
-      if (parsed.pathname === '/api/accounts') {
-        const rawAccount = parsed.searchParams.get('account');
-        if (rawAccount !== null && rawAccount.trim() !== '') {
-          if (rawAccount.length > MAX_ACCOUNT_PARAM_LENGTH) {
-            writeJson(res, 400, {
-              error: '帳戶參數過長。',
-              validAccountIds: VALID_ACCOUNT_IDS,
-            });
-            return;
-          }
-          const resolved = resolveAccountId(rawAccount);
-          if (!resolved) {
-            writeJson(res, 404, {
-              error: `找不到帳戶代碼「${rawAccount.trim()}」。`,
-              validAccountIds: VALID_ACCOUNT_IDS,
-            });
-            return;
-          }
-          writeJson(res, 200, {
-            app: 'PaperDesk',
-            schemaVersion: LEDGER_SCHEMA_VERSION,
-            storageKey: STORAGE_KEY,
-            exportFormat: 'paperdesk-account-snapshot',
-            resolvedFrom: rawAccount.trim(),
-            account: getAccountBindingDescriptor(resolved, CANONICAL_APP_ORIGIN),
-          });
-          return;
-        }
-        writeJson(res, 200, getAccountsRegistryPayload(CANONICAL_APP_ORIGIN));
+      const webReq = await toWebRequest(req, rawUrl);
+      const webRes = await handler(webReq);
+      await sendWebResponse(res, webRes);
+    } catch (error) {
+      if (error instanceof Error && error.message === 'BODY_TOO_LARGE') {
+        writeJson(res, 413, { error: '請求內容過大。' });
         return;
       }
-
-      if (parsed.pathname === '/api/quotes') {
-        const symbolsParam = parsed.searchParams.get('symbols') ?? '';
-        const checked = parseSymbolsQueryParam(symbolsParam);
-        if (!checked.ok) {
-          writeJson(res, checked.status, { error: checked.error });
-          return;
-        }
-        if (checked.symbols.length === 0) {
-          writeJson(res, 200, {
-            quotes: {},
-            unavailable: [],
-            providers: [],
-            fetchedAt: Date.now(),
-          });
-          return;
-        }
-
-        const result = await fetchMarketQuotes(checked.symbols);
-        const hasLiveQuotes = Object.keys(result.quotes).length > 0;
-        writeJson(res, hasLiveQuotes ? 200 : 503, result);
-        return;
-      }
-
-      if (parsed.pathname === '/api/search') {
-        const query = parsed.searchParams.get('q') ?? '';
-        if (query.length > MAX_SEARCH_PARAM_LENGTH) {
-          writeJson(res, 400, { error: '搜尋關鍵字過長。', results: [] });
-          return;
-        }
-        const results = await searchMarketSymbols(query);
-        writeJson(res, 200, { results });
-        return;
-      }
-    } catch {
-      writeJson(res, 503, {
-        quotes: {},
-        unavailable: [],
-        providers: [],
-        fetchedAt: Date.now(),
-        error: '報價暫時不可用，上游市場數據源暫無回應。',
-      });
-      return;
+      writeJson(res, 500, { error: '伺服器內部錯誤。' });
     }
-
-    next();
   };
 }
 
-function marketApiPlugin(): Plugin {
+function paperDeskApiPlugin(): Plugin {
   return {
-    name: 'paperdesk-market-api',
+    name: 'paperdesk-api',
     configureServer(server) {
-      server.middlewares.use(createMarketApiMiddleware());
+      server.middlewares.use(createPaperDeskApiMiddleware());
     },
     configurePreviewServer(server) {
-      server.middlewares.use(createMarketApiMiddleware());
+      server.middlewares.use(createPaperDeskApiMiddleware());
     },
   };
 }
 
 export default defineConfig({
-  plugins: [react(), marketApiPlugin()],
+  plugins: [react(), paperDeskApiPlugin()],
   server: {
     host: '127.0.0.1',
     port: 5173,
