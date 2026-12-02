@@ -1,0 +1,126 @@
+export type AccountId = 'duan' | 'thiel' | 'buffett' | 'pelosi';
+
+export type OrderSide = 'BUY' | 'SELL';
+
+export type QuoteSource = 'yahoo-delayed' | 'mock-deterministic';
+
+export interface AccountProfile {
+  id: AccountId;
+  name: string;
+  englishName: string;
+  monogram: string;
+  tagline: string;
+  focusLabel: string;
+  accentColor: string;
+  defaultWatchlist: string[];
+}
+
+export interface Position {
+  symbol: string;
+  name: string;
+  shares: number;
+  avgCost: number;
+  updatedAt: number;
+}
+
+export interface TradeFill {
+  id: string;
+  accountId: AccountId;
+  symbol: string;
+  name: string;
+  side: OrderSide;
+  shares: number;
+  price: number;
+  total: number;
+  realizedPnl: number | null;
+  quoteSource: QuoteSource;
+  executedAt: number;
+}
+
+export interface AccountState {
+  id: AccountId;
+  startingCash: number;
+  cash: number;
+  realizedPnl: number;
+  positions: Record<string, Position>;
+  fills: TradeFill[];
+  watchlist: string[];
+  updatedAt: number;
+}
+
+export interface PersistedLedgerState {
+  schemaVersion: 1;
+  activeAccountId: AccountId;
+  hasEnteredWorkspace: boolean;
+  accounts: Record<AccountId, AccountState>;
+}
+
+export interface StockMeta {
+  symbol: string;
+  name: string;
+  zhName: string;
+  exchange: string;
+  sector: string;
+  basePrice: number;
+  baseChangePercent: number;
+}
+
+export interface StockQuote {
+  symbol: string;
+  name: string;
+  zhName?: string;
+  exchange: string;
+  currency: string;
+  price: number;
+  previousClose: number;
+  change: number;
+  changePercent: number;
+  dayHigh: number;
+  dayLow: number;
+  sparkline: number[];
+  marketTime: number;
+  source: QuoteSource;
+}
+
+export interface SearchSuggestion {
+  symbol: string;
+  name: string;
+  zhName?: string;
+  exchange: string;
+  type: string;
+}
+
+export interface PositionValuation {
+  position: Position;
+  quote: StockQuote;
+  marketValue: number;
+  costBasis: number;
+  unrealizedPnl: number;
+  unrealizedPnlPercent: number;
+  weightPercent: number;
+}
+
+export interface AccountValuation {
+  cash: number;
+  marketValue: number;
+  totalEquity: number;
+  startingCash: number;
+  unrealizedPnl: number;
+  realizedPnl: number;
+  totalPnl: number;
+  totalPnlPercent: number;
+  holdings: PositionValuation[];
+}
+
+export interface TradeExecutionResult {
+  ok: true;
+  account: AccountState;
+  fill: TradeFill;
+}
+
+export interface TradeExecutionError {
+  ok: false;
+  error: string;
+}
+
+export type TradeResult = TradeExecutionResult | TradeExecutionError;

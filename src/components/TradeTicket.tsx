@@ -1,0 +1,532 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowDownRight, ArrowUpRight, Search, ShieldAlert, Star } from 'lucide-react';
+import { STOCK_CATALOG_MAP } from '../data/symbols';
+import { searchLocalCatalog, searchSymbolsHybrid } from '../lib/marketData';
+import { formatPercent, formatShares, formatUsd, normalizeTicker } from '../lib/tradingEngine';
+import type {
+  AccountState,
+  OrderSide,
+  SearchSuggestion,
+  StockQuote,
+} from '../types/trading';
+import { Sparkline } from './Sparkline';
+
+interface TradeTicketProps {
+  accountName: string;
+  account: AccountState;
+  selectedSymbol: string;
+  side: OrderSide;
+  quote: StockQuote;
+  isQuoteLoading: boolean;
+  onSelectSymbol: (symbol: string) => void;
+  onChangeSide: (side: OrderSide) => void;
+  onToggleWatchlist: (symbol: string) => void;
+  onSubmitOrder: (side: OrderSide, shares: number) => { ok: boolean; error?: string };
+}
+
+type InputMode = 'shares' | 'amount';
+
+export function TradeTicket({
+  accountName,
+  account,
+  selectedSymbol,
+  side,
+  quote,
+  isQuoteLoading,
+  onSelectSymbol,
+  onChangeSide,
+  onToggleWatchlist,
+  onSubmitOrder,
+}: TradeTicketProps) {
+  const [searchText, setSearchText] = useState('');
+  const [dropdownOpen, setDropdownOpen] = useState(false);
+  const [suggestions, setSuggestions] = useState<SearchSuggestion[]>(() => searchLocalCatalog(''));
+  const [inputMode, setInputMode] = useState<InputMode>('shares');
+  const [rawInput, setRawInput] = useState('10');
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const searchWrapRef = useRef<HTMLDivElement | null>(null);
+
+  const position = account.positions[selectedSymbol];
+  const heldShares = position?.shares ?? 0;
+  const isWatched = account.watchlist.includes(selectedSymbol);
+  const meta = STOCK_CATALOG_MAP[selectedSymbol];
+
+  useEffect(() => {
+    setSubmitError(null);
+  }, [selectedSymbol, side, account.id, rawInput, inputMode]);
+
+  useEffect(() => {
+    const trimmed = searchText.trim();
+    setSuggestions(searchLocalCatalog(trimmed));
+    if (!trimmed) {
+      return;
+    }
+
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      const results = await searchSymbolsHybrid(trimmed);
+      if (!cancelled) {
+        setSuggestions(results);
+      }
+    }, 220);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [searchText]);
+
+  useEffect(() => {
+    function handleOutside(event: MouseEvent) {
+      if (searchWrapRef.current && !searchWrapRef.current.contains(event.target as Node)) {
+        setDropdownOpen(false);
+      }
+    }
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, []);
+
+  const numericValue = useMemo(() => {
+    const parsed = Number.parseFloat(rawInput);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  }, [rawInput]);
+
+  const computedShares = useMemo(() => {
+    if (numericValue <= 0 || quote.price <= 0) return 0;
+    if (inputMode === 'shares') {
+      return Math.round(numericValue * 10000) / 10000;
+    }
+    return Math.floor((numericValue / quote.price) * 10000) / 10000;
+  }, [numericValue, inputMode, quote.price]);
+
+  const estimatedTotal = useMemo(() => {
+    return Math.round(computedShares * quote.price * 100) / 100;
+  }, [computedShares, quote.price]);
+
+  const maxBuyShares = useMemo(() => {
+    if (quote.price <= 0) return 0;
+    return Math.floor(account.cash / quote.price);
+  }, [account.cash, quote.price]);
+
+  const validationError = useMemo(() => {
+    if (side === 'SELL' && heldShares <= 0) {
+      return `${accountName} 目前未持有 ${selectedSymbol}，請先買入或切換持倉股。`;
+    }
+    if (computedShares <= 0) {
+      return '請輸入有效股數或金額。';
+    }
+    if (side === 'BUY' && estimatedTotal > account.cash + 0.0001) {
+      return `可用現金不足（需要 ${formatUsd(estimatedTotal)}，可用 ${formatUsd(account.cash)}）。`;
+    }
+    if (side === 'SELL' && computedShares > heldShares + 0.00001) {
+      return `超出可沽持倉（最多可沽 ${formatShares(heldShares)} 股）。`;
+    }
+    return null;
+  }, [side, heldShares, accountName, selectedSymbol, computedShares, estimatedTotal, account.cash]);
+
+  const postTradeCash =
+    side === 'BUY'
+      ? Math.max(0, account.cash - estimatedTotal)
+      : account.cash + estimatedTotal;
+
+  const positive = quote.changePercent >= 0;
+
+  function pickSymbol(sym: string) {
+    const clean = normalizeTicker(sym);
+    if (!clean) return;
+    onSelectSymbol(clean);
+    setSearchText('');
+    setDropdownOpen(false);
+  }
+
+  function handleSearchKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      if (suggestions.length > 0 && searchText.trim() !== '') {
+        pickSymbol(suggestions[0].symbol);
+      } else {
+        const direct = normalizeTicker(searchText);
+        if (/^[A-Z]{1,5}(\.[A-Z]{1,2})?$/.test(direct)) {
+          pickSymbol(direct);
+        }
+      }
+    } else if (e.key === 'Escape') {
+      setDropdownOpen(false);
+    }
+  }
+
+  function applyBuyPreset(preset: { shares?: number; cashRatio?: number }) {
+    setInputMode('shares');
+    if (preset.shares !== undefined) {
+      setRawInput(String(preset.shares));
+      return;
+    }
+    if (preset.cashRatio !== undefined && quote.price > 0) {
+      const targetCash = account.cash * preset.cashRatio;
+      const qty = Math.max(1, Math.floor(targetCash / quote.price));
+      setRawInput(String(Math.min(qty, maxBuyShares)));
+    }
+  }
+
+  function applySellRatio(ratio: number) {
+    if (heldShares <= 0) return;
+    setInputMode('shares');
+    const qty =
+      ratio >= 1
+        ? heldShares
+        : Math.max(0.0001, Math.floor(heldShares * ratio * 10000) / 10000);
+    setRawInput(String(Number.isInteger(qty) ? qty : Number(qty.toFixed(4))));
+  }
+
+  function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (validationError) {
+      setSubmitError(validationError);
+      return;
+    }
+    const result = onSubmitOrder(side, computedShares);
+    if (!result.ok) {
+      setSubmitError(result.error ?? '下單失敗，請檢查輸入。');
+    } else {
+      setSubmitError(null);
+      if (side === 'SELL' && computedShares >= heldShares - 0.00001) {
+        setRawInput('10');
+      }
+    }
+  }
+
+  return (
+    <aside className="ticket-card" aria-label="模擬下單面板">
+      <div className="ticket-top">
+        <div>
+          <span className="ticket-kicker">MARKET ORDER · 市價下單</span>
+          <h2 className="ticket-heading">{accountName} 下單席</h2>
+        </div>
+        <span className="ticket-sim-pill">模擬免佣</span>
+      </div>
+
+      {/* Ticker Search */}
+      <div className="search-wrap" ref={searchWrapRef}>
+        <label className="sr-only" htmlFor="ticker-search-input">
+          搜尋美股代號或公司名稱
+        </label>
+        <div className="search-input-box">
+          <Search size={15} className="search-icon" />
+          <input
+            id="ticker-search-input"
+            type="text"
+            value={searchText}
+            onFocus={() => setDropdownOpen(true)}
+            onChange={(e) => {
+              setSearchText(e.target.value);
+              setDropdownOpen(true);
+            }}
+            onKeyDown={handleSearchKeyDown}
+            placeholder="搜尋美股代號或名稱（如 AAPL、NVDA、BRK.B）"
+            autoComplete="off"
+          />
+          {searchText ? (
+            <button
+              type="button"
+              className="search-clear"
+              onClick={() => setSearchText('')}
+              aria-label="清除搜尋"
+            >
+              ×
+            </button>
+          ) : null}
+        </div>
+
+        {dropdownOpen ? (
+          <div className="search-dropdown" role="listbox" aria-label="股票搜尋結果">
+            {suggestions.map((item) => (
+              <button
+                key={item.symbol}
+                type="button"
+                className="search-option"
+                onClick={() => pickSymbol(item.symbol)}
+              >
+                <div>
+                  <span className="search-opt-sym mono">{item.symbol}</span>
+                  <span className="search-opt-name">
+                    {item.zhName ? `${item.zhName} · ${item.name}` : item.name}
+                  </span>
+                </div>
+                <span className="search-opt-exch mono">{item.exchange}</span>
+              </button>
+            ))}
+
+            {searchText.trim() !== '' &&
+            /^[A-Za-z]{1,5}([.-][A-Za-z]{1,2})?$/.test(searchText.trim()) &&
+            !suggestions.some(
+              (s) => s.symbol === normalizeTicker(searchText),
+            ) ? (
+              <button
+                type="button"
+                className="search-option is-direct"
+                onClick={() => pickSymbol(searchText)}
+              >
+                <div>
+                  <span className="search-opt-sym mono">{normalizeTicker(searchText)}</span>
+                  <span className="search-opt-name">直接查詢並載入此美股代號</span>
+                </div>
+                <span className="search-opt-exch mono">US</span>
+              </button>
+            ) : null}
+
+            {suggestions.length === 0 &&
+            !/^[A-Za-z]{1,5}([.-][A-Za-z]{1,2})?$/.test(searchText.trim()) ? (
+              <div className="search-empty">找不到相關美股，請輸入有效美股代號（如 MSFT）。</div>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+
+      {/* Selected Quote Header */}
+      <div className="quote-box">
+        <div className="quote-box-head">
+          <div>
+            <div className="quote-symbol-row">
+              <span className="quote-symbol mono">{quote.symbol}</span>
+              <span className="quote-exchange mono">{quote.exchange}</span>
+              <span className="quote-source-tag">
+                {quote.source === 'yahoo-delayed' ? '延遲報價' : '模擬報價'}
+              </span>
+            </div>
+            <div className="quote-company">
+              {meta?.zhName ? `${meta.zhName} · ${quote.name}` : quote.name}
+            </div>
+          </div>
+
+          <button
+            type="button"
+            className={`star-btn ${isWatched ? 'is-starred' : ''}`}
+            onClick={() => onToggleWatchlist(quote.symbol)}
+            aria-label={isWatched ? '移出自選股' : '加入自選股'}
+            title={isWatched ? '移出自選股' : '加入自選股'}
+          >
+            <Star size={16} fill={isWatched ? 'currentColor' : 'none'} />
+          </button>
+        </div>
+
+        <div className="quote-price-row">
+          <div>
+            <div className={`quote-price mono ${isQuoteLoading ? 'is-pulse' : ''}`}>
+              {formatUsd(quote.price)}
+            </div>
+            <div className={`quote-change mono ${positive ? 'text-up' : 'text-down'}`}>
+              {positive ? <ArrowUpRight size={14} /> : <ArrowDownRight size={14} />}
+              {formatUsd(quote.change, { signed: true })} ({formatPercent(quote.changePercent)})
+            </div>
+          </div>
+          <Sparkline points={quote.sparkline} positive={positive} width={96} height={36} />
+        </div>
+
+        <div className="quote-stats mono">
+          <span>日高 {formatUsd(quote.dayHigh)}</span>
+          <span>日低 {formatUsd(quote.dayLow)}</span>
+          <span>昨收 {formatUsd(quote.previousClose)}</span>
+        </div>
+
+        {position ? (
+          <div className="quote-holding-banner">
+            <span>{accountName} 現有持倉</span>
+            <span className="mono">
+              {formatShares(position.shares)} 股 · 均價 {formatUsd(position.avgCost)}
+            </span>
+          </div>
+        ) : null}
+      </div>
+
+      {/* Order Form */}
+      <form className="order-form" onSubmit={handleSubmit}>
+        <div className="side-toggle" role="group" aria-label="選擇買入或沽出">
+          <button
+            type="button"
+            className={`side-btn ${side === 'BUY' ? 'is-buy-active' : ''}`}
+            onClick={() => onChangeSide('BUY')}
+          >
+            買入 BUY
+          </button>
+          <button
+            type="button"
+            className={`side-btn ${side === 'SELL' ? 'is-sell-active' : ''}`}
+            onClick={() => onChangeSide('SELL')}
+          >
+            沽出 SELL
+          </button>
+        </div>
+
+        <div className="input-label-row">
+          <label htmlFor="order-qty-input">
+            {inputMode === 'shares' ? '交易股數 (Shares)' : '交易金額 (USD)'}
+          </label>
+          <div className="mode-switch">
+            <button
+              type="button"
+              className={inputMode === 'shares' ? 'is-active' : ''}
+              onClick={() => {
+                if (inputMode !== 'shares') {
+                  setInputMode('shares');
+                  setRawInput(computedShares > 0 ? String(computedShares) : '10');
+                }
+              }}
+            >
+              按股數
+            </button>
+            <button
+              type="button"
+              className={inputMode === 'amount' ? 'is-active' : ''}
+              onClick={() => {
+                if (inputMode !== 'amount') {
+                  setInputMode('amount');
+                  setRawInput(estimatedTotal > 0 ? String(Math.round(estimatedTotal)) : '10000');
+                }
+              }}
+            >
+              按金額
+            </button>
+          </div>
+        </div>
+
+        <div className="qty-input-wrap">
+          {inputMode === 'amount' ? <span className="input-prefix mono">$</span> : null}
+          <input
+            id="order-qty-input"
+            type="number"
+            min="0"
+            step={inputMode === 'shares' ? 'any' : '100'}
+            value={rawInput}
+            onChange={(e) => setRawInput(e.target.value)}
+            className="mono"
+            placeholder={inputMode === 'shares' ? '輸入股數' : '輸入金額'}
+          />
+          <span className="input-suffix mono">
+            {inputMode === 'shares' ? '股' : 'USD'}
+          </span>
+        </div>
+
+        {side === 'BUY' ? (
+          <div className="preset-row">
+            <button type="button" className="preset-chip" onClick={() => applyBuyPreset({ shares: 10 })}>
+              10 股
+            </button>
+            <button type="button" className="preset-chip" onClick={() => applyBuyPreset({ shares: 50 })}>
+              50 股
+            </button>
+            <button type="button" className="preset-chip" onClick={() => applyBuyPreset({ shares: 100 })}>
+              100 股
+            </button>
+            <button
+              type="button"
+              className="preset-chip"
+              onClick={() => applyBuyPreset({ cashRatio: 0.25 })}
+              disabled={maxBuyShares < 1}
+            >
+              25% 現金
+            </button>
+            <button
+              type="button"
+              className="preset-chip"
+              onClick={() => applyBuyPreset({ cashRatio: 0.5 })}
+              disabled={maxBuyShares < 1}
+            >
+              50% 現金
+            </button>
+            <button
+              type="button"
+              className="preset-chip"
+              onClick={() => applyBuyPreset({ cashRatio: 1 })}
+              disabled={maxBuyShares < 1}
+            >
+              全倉
+            </button>
+          </div>
+        ) : (
+          <div className="preset-row">
+            <button
+              type="button"
+              className="preset-chip"
+              onClick={() => applySellRatio(0.25)}
+              disabled={heldShares <= 0}
+            >
+              沽 25%
+            </button>
+            <button
+              type="button"
+              className="preset-chip"
+              onClick={() => applySellRatio(0.5)}
+              disabled={heldShares <= 0}
+            >
+              沽 50%
+            </button>
+            <button
+              type="button"
+              className="preset-chip"
+              onClick={() => applySellRatio(0.75)}
+              disabled={heldShares <= 0}
+            >
+              沽 75%
+            </button>
+            <button
+              type="button"
+              className="preset-chip"
+              onClick={() => applySellRatio(1)}
+              disabled={heldShares <= 0}
+            >
+              全部清倉
+            </button>
+          </div>
+        )}
+
+        <div className="order-summary">
+          <div className="summary-row">
+            <span>盤口類型</span>
+            <span className="mono">市價盤 (即時模擬成交)</span>
+          </div>
+          <div className="summary-row">
+            <span>預計成交股數</span>
+            <span className="mono">{formatShares(computedShares)} 股</span>
+          </div>
+          <div className="summary-row">
+            <span>最新參考價</span>
+            <span className="mono">{formatUsd(quote.price)}</span>
+          </div>
+          <div className="summary-row">
+            <span>模擬手續費</span>
+            <span className="mono">$0.00</span>
+          </div>
+          <div className="summary-row summary-row-total">
+            <span>{side === 'BUY' ? '預計扣減現金' : '預計收回現金'}</span>
+            <span className="mono">{formatUsd(estimatedTotal)}</span>
+          </div>
+          <div className="summary-row">
+            <span>成交後可用現金</span>
+            <span className="mono">{formatUsd(postTradeCash)}</span>
+          </div>
+        </div>
+
+        {submitError || validationError ? (
+          <div className="form-error" role="alert">
+            {submitError ?? validationError}
+          </div>
+        ) : null}
+
+        <button
+          type="submit"
+          className={`btn-submit ${side === 'BUY' ? 'is-buy' : 'is-sell'}`}
+          disabled={Boolean(validationError)}
+        >
+          {side === 'BUY'
+            ? `確認模擬買入 ${quote.symbol}`
+            : `確認模擬沽出 ${quote.symbol}`}
+        </button>
+
+        <p className="ticket-disclaimer">
+          <ShieldAlert size={13} />
+          此為虛擬證券模擬下單，以最新報價即時撮合，不涉及真實資金或真實券商交收。
+        </p>
+      </form>
+    </aside>
+  );
+}
