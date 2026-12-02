@@ -1,5 +1,5 @@
-import { ArrowRight, ShieldAlert } from 'lucide-react';
-import { ACCOUNT_PROFILES } from '../data/accounts';
+import { AlertTriangle, ArrowRight, ShieldAlert } from 'lucide-react';
+import { ACCOUNT_PROFILES, STARTING_CASH_USD } from '../data/accounts';
 import { evaluateAccount, formatPercent, formatUsd } from '../lib/tradingEngine';
 import type { AccountId, AccountState, QuoteStatus, StockQuote } from '../types/trading';
 
@@ -7,6 +7,7 @@ interface LandingHeroProps {
   accounts: Record<AccountId, AccountState>;
   quotes: Record<string, StockQuote>;
   quoteStatus: QuoteStatus;
+  invalidAccountParam?: string | null;
   onSelectAccount: (id: AccountId) => void;
 }
 
@@ -14,6 +15,7 @@ export function LandingHero({
   accounts,
   quotes,
   quoteStatus,
+  invalidAccountParam,
   onSelectAccount,
 }: LandingHeroProps) {
   const pillClass =
@@ -33,6 +35,8 @@ export function LandingHero({
         : quoteStatus === 'partial'
           ? '部分報價暫時不可用'
           : '報價暫時不可用';
+
+  const startingCashLabel = `USD $${STARTING_CASH_USD.toLocaleString('en-US')}`;
 
   return (
     <div className="hero-shell">
@@ -63,15 +67,30 @@ export function LandingHero({
       </header>
 
       <main className="hero-main">
+        {invalidAccountParam ? (
+          <div className="quote-error-banner" role="alert">
+            <div className="quote-error-banner-text">
+              <AlertTriangle size={16} />
+              <span>
+                <strong>找不到帳戶代碼「{invalidAccountParam}」</strong> — 為免誤入錯誤帳戶，系統已停留於四席總覽。支援代碼：
+                <span className="mono"> duan / thiel (til) / buffett / pelosi</span>
+              </span>
+            </div>
+          </div>
+        ) : null}
+
         <section className="hero-intro">
-          <p className="hero-kicker">US EQUITIES PAPER TRADING DESK · USD $1,000,000 PER SEAT</p>
+          <p className="hero-kicker">
+            US EQUITIES PAPER TRADING DESK · {startingCashLabel} PER SEAT
+          </p>
           <h1 className="hero-headline">
             四席獨立操盤，
             <br />
             美股紙上實戰。
           </h1>
           <p className="hero-lead">
-            選擇任一虛擬投資席位即可入座。四個帳戶各自擁有獨立 USD $1,000,000
+            選擇任一虛擬投資席位即可入座，或透過專屬連結 <span className="mono">?account=duan</span>{' '}
+            直達指定帳戶。四個帳戶各自擁有獨立 {startingCashLabel}{' '}
             模擬本金、持倉組合與成交紀錄，全程無真實資金、無需開戶或存款。
           </p>
         </section>
@@ -79,7 +98,7 @@ export function LandingHero({
         <section className="hero-accounts" aria-label="選擇虛擬帳戶">
           <div className="hero-accounts-label">
             <span>選擇交易帳戶</span>
-            <span className="mono-note">4 FIXED SEATS · LOCAL PERSISTENCE</span>
+            <span className="mono-note">4 FIXED SEATS · DEEP-LINK READY · LOCAL PERSISTENCE</span>
           </div>
 
           <div className="hero-account-grid">
@@ -102,6 +121,7 @@ export function LandingHero({
                   className="seat-card"
                   style={{ '--seat-accent': profile.accentColor } as React.CSSProperties}
                   onClick={() => onSelectAccount(profile.id)}
+                  data-account-id={profile.id}
                 >
                   <div className="seat-card-top">
                     <div className="seat-monogram">{profile.monogram}</div>
@@ -109,7 +129,10 @@ export function LandingHero({
                   </div>
 
                   <div className="seat-identity">
-                    <h2 className="seat-name">{profile.name}</h2>
+                    <div className="seat-identity-row">
+                      <h2 className="seat-name">{profile.name}</h2>
+                      <span className="seat-id-badge mono">?account={profile.id}</span>
+                    </div>
                     <span className="seat-en">{profile.englishName}</span>
                   </div>
 
@@ -134,7 +157,7 @@ export function LandingHero({
                     <span className="seat-meta mono">
                       {positionCount > 0 || fillCount > 0
                         ? `${positionCount} 隻持倉 · ${fillCount} 筆成交`
-                        : '待開倉 · $1M 可用現金'}
+                        : `待開倉 · ${formatUsd(state.cash)} 可用現金`}
                     </span>
                     <span className="seat-enter">
                       進入交易席

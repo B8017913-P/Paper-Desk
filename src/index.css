@@ -418,6 +418,23 @@ button {
   gap: 2px;
 }
 
+.seat-identity-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.seat-id-badge {
+  font-size: 10.5px;
+  color: var(--ink-muted);
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid var(--border);
+  white-space: nowrap;
+}
+
 .seat-name {
   margin: 0;
   font-family: var(--font-display);
@@ -640,6 +657,24 @@ button {
 .switcher-name {
   font-size: 13px;
   font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.switcher-lock-icon {
+  color: var(--seat-accent, var(--brass));
+  flex-shrink: 0;
+}
+
+.switcher-pill.is-locked-out {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.switcher-pill.is-locked-out:hover {
+  background: transparent;
+  border-color: transparent;
 }
 
 .switcher-equity {
@@ -854,6 +889,40 @@ button {
   padding: 2px 8px;
   border-radius: 6px;
   border: 1px solid var(--border);
+}
+
+.summary-id-tag {
+  font-size: 11px;
+  color: var(--ink-secondary);
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border);
+}
+
+.summary-lock-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--brass-bright);
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--brass-soft);
+  border: 1px solid rgba(217, 164, 65, 0.35);
+}
+
+.summary-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.btn-ghost.is-active-lock {
+  color: var(--brass-bright);
+  border-color: rgba(217, 164, 65, 0.42);
+  background: var(--brass-soft);
 }
 
 .summary-tagline {

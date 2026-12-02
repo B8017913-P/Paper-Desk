@@ -54,7 +54,7 @@ export function TradeTicket({
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [suggestions, setSuggestions] = useState<SearchSuggestion[]>(() => searchLocalCatalog(''));
   const [inputMode, setInputMode] = useState<InputMode>('shares');
-  const [rawInput, setRawInput] = useState('10');
+  const [rawInput, setRawInput] = useState('1');
   const [submitError, setSubmitError] = useState<string | null>(null);
   const searchWrapRef = useRef<HTMLDivElement | null>(null);
 
@@ -190,10 +190,16 @@ export function TradeTicket({
       setRawInput(String(preset.shares));
       return;
     }
-    if (preset.cashRatio !== undefined && quotePrice > 0) {
+    if (preset.cashRatio !== undefined && quotePrice > 0 && account.cash > 0) {
       const targetCash = account.cash * preset.cashRatio;
-      const qty = Math.max(1, Math.floor(targetCash / quotePrice));
-      setRawInput(String(Math.min(qty, maxBuyShares)));
+      const wholeShares = Math.floor(targetCash / quotePrice);
+      const qty =
+        wholeShares >= 1
+          ? Math.min(wholeShares, maxBuyShares)
+          : Math.floor((targetCash / quotePrice) * 10000) / 10000;
+      if (qty > 0) {
+        setRawInput(String(Number.isInteger(qty) ? qty : Number(qty.toFixed(4))));
+      }
     }
   }
 
@@ -219,7 +225,7 @@ export function TradeTicket({
     } else {
       setSubmitError(null);
       if (side === 'SELL' && computedShares >= heldShares - 0.00001) {
-        setRawInput('10');
+        setRawInput('1');
       }
     }
   }
@@ -435,7 +441,7 @@ export function TradeTicket({
               onClick={() => {
                 if (inputMode !== 'shares') {
                   setInputMode('shares');
-                  setRawInput(computedShares > 0 ? String(computedShares) : '10');
+                  setRawInput(computedShares > 0 ? String(computedShares) : '1');
                 }
               }}
             >
@@ -447,7 +453,7 @@ export function TradeTicket({
               onClick={() => {
                 if (inputMode !== 'amount') {
                   setInputMode('amount');
-                  setRawInput(estimatedTotal > 0 ? String(Math.round(estimatedTotal)) : '10000');
+                  setRawInput(estimatedTotal > 0 ? String(Math.round(estimatedTotal)) : '500');
                 }
               }}
             >
@@ -462,7 +468,7 @@ export function TradeTicket({
             id="order-qty-input"
             type="number"
             min="0"
-            step={inputMode === 'shares' ? 'any' : '100'}
+            step={inputMode === 'shares' ? 'any' : '50'}
             value={rawInput}
             onChange={(e) => setRawInput(e.target.value)}
             className="mono"
@@ -475,20 +481,20 @@ export function TradeTicket({
 
         {side === 'BUY' ? (
           <div className="preset-row">
+            <button type="button" className="preset-chip" onClick={() => applyBuyPreset({ shares: 1 })}>
+              1 股
+            </button>
+            <button type="button" className="preset-chip" onClick={() => applyBuyPreset({ shares: 5 })}>
+              5 股
+            </button>
             <button type="button" className="preset-chip" onClick={() => applyBuyPreset({ shares: 10 })}>
               10 股
-            </button>
-            <button type="button" className="preset-chip" onClick={() => applyBuyPreset({ shares: 50 })}>
-              50 股
-            </button>
-            <button type="button" className="preset-chip" onClick={() => applyBuyPreset({ shares: 100 })}>
-              100 股
             </button>
             <button
               type="button"
               className="preset-chip"
               onClick={() => applyBuyPreset({ cashRatio: 0.25 })}
-              disabled={maxBuyShares < 1}
+              disabled={quotePrice <= 0 || account.cash <= 0}
             >
               25% 現金
             </button>
@@ -496,7 +502,7 @@ export function TradeTicket({
               type="button"
               className="preset-chip"
               onClick={() => applyBuyPreset({ cashRatio: 0.5 })}
-              disabled={maxBuyShares < 1}
+              disabled={quotePrice <= 0 || account.cash <= 0}
             >
               50% 現金
             </button>
@@ -504,7 +510,7 @@ export function TradeTicket({
               type="button"
               className="preset-chip"
               onClick={() => applyBuyPreset({ cashRatio: 1 })}
-              disabled={maxBuyShares < 1}
+              disabled={quotePrice <= 0 || account.cash <= 0}
             >
               全倉
             </button>

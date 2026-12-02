@@ -1,5 +1,6 @@
-import { RotateCcw } from 'lucide-react';
-import { ACCOUNT_MAP } from '../data/accounts';
+import { useRef } from 'react';
+import { Download, Link2, Lock, RotateCcw, Unlock, Upload } from 'lucide-react';
+import { ACCOUNT_MAP, STARTING_CASH_USD } from '../data/accounts';
 import { formatPercent, formatUsd } from '../lib/tradingEngine';
 import type { AccountId, AccountValuation } from '../types/trading';
 
@@ -7,6 +8,11 @@ interface PortfolioSummaryProps {
   accountId: AccountId;
   valuation: AccountValuation;
   fillCount: number;
+  isPersonaLocked: boolean;
+  onCopyDeepLink: () => void;
+  onToggleLock: () => void;
+  onExportJson: () => void;
+  onImportJson: (rawJson: string) => void;
   onRequestReset: () => void;
 }
 
@@ -14,8 +20,14 @@ export function PortfolioSummary({
   accountId,
   valuation,
   fillCount,
+  isPersonaLocked,
+  onCopyDeepLink,
+  onToggleLock,
+  onExportJson,
+  onImportJson,
   onRequestReset,
 }: PortfolioSummaryProps) {
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const profile = ACCOUNT_MAP[accountId];
   const equityPct =
     valuation.totalEquity > 0
@@ -38,11 +50,24 @@ export function PortfolioSummary({
         ? 'text-down'
         : 'text-muted';
 
+  async function handleFileChange(event: React.ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      onImportJson(text);
+    } catch {
+      onImportJson('');
+    }
+  }
+
   return (
     <section
       className="summary-strip"
       style={{ '--seat-accent': profile.accentColor } as React.CSSProperties}
       aria-label={`${profile.name} 投資組合概覽`}
+      data-active-account={accountId}
     >
       <div className="summary-head">
         <div className="summary-investor">
@@ -51,21 +76,84 @@ export function PortfolioSummary({
             <div className="summary-name-row">
               <h1 className="summary-name">{profile.name}</h1>
               <span className="summary-badge">{profile.focusLabel}</span>
-              <span className="summary-sim-tag">獨立模擬帳戶</span>
+              <span className="summary-id-tag mono">ID: {accountId}</span>
+              {isPersonaLocked ? (
+                <span className="summary-lock-tag">
+                  <Lock size={11} />
+                  專屬席位鎖定
+                </span>
+              ) : (
+                <span className="summary-sim-tag">獨立模擬帳戶</span>
+              )}
             </div>
             <p className="summary-tagline">{profile.tagline}</p>
           </div>
         </div>
 
-        <button
-          type="button"
-          className="btn-ghost btn-sm"
-          onClick={onRequestReset}
-          title="將此帳戶重設回 USD $1,000,000 模擬本金"
-        >
-          <RotateCcw size={14} />
-          重設帳戶
-        </button>
+        <div className="summary-actions">
+          <button
+            type="button"
+            className="btn-ghost btn-sm"
+            onClick={onCopyDeepLink}
+            title={`複製 ${profile.name} 專屬連結 (?account=${accountId})`}
+          >
+            <Link2 size={14} />
+            複製連結
+          </button>
+
+          <button
+            type="button"
+            className={`btn-ghost btn-sm ${isPersonaLocked ? 'is-active-lock' : ''}`}
+            onClick={onToggleLock}
+            title={
+              isPersonaLocked
+                ? '解除專屬席位鎖定，允許切換至其他三個帳戶'
+                : '鎖定為此專屬帳戶（?lock=1），防止誤切換到錯誤席位'
+            }
+          >
+            {isPersonaLocked ? <Unlock size={14} /> : <Lock size={14} />}
+            {isPersonaLocked ? '解除鎖定' : '鎖定席位'}
+          </button>
+
+          <button
+            type="button"
+            className="btn-ghost btn-sm"
+            onClick={onExportJson}
+            title={`匯出 ${profile.name} (${accountId}) 的 localStorage 相容 JSON 快照`}
+          >
+            <Download size={14} />
+            匯出 JSON
+          </button>
+
+          <button
+            type="button"
+            className="btn-ghost btn-sm"
+            onClick={() => fileInputRef.current?.click()}
+            title={`匯入僅屬於 ${profile.name} (${accountId}) 的 JSON 快照`}
+          >
+            <Upload size={14} />
+            匯入 JSON
+          </button>
+
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".json,application/json"
+            className="sr-only"
+            aria-label={`匯入 ${profile.name} 帳戶 JSON`}
+            onChange={(e) => void handleFileChange(e)}
+          />
+
+          <button
+            type="button"
+            className="btn-ghost btn-sm"
+            onClick={onRequestReset}
+            title={`將此帳戶重設回 USD $${STARTING_CASH_USD.toLocaleString('en-US')} 模擬本金`}
+          >
+            <RotateCcw size={14} />
+            重設帳戶
+          </button>
+        </div>
       </div>
 
       <div className="kpi-grid">

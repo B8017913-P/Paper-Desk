@@ -1,4 +1,5 @@
-export type AccountId = 'duan' | 'thiel' | 'buffett' | 'pelosi';
+export type { AccountId, AccountProfile } from '../../server/accountRegistry';
+import type { AccountId } from '../../server/accountRegistry';
 
 export type OrderSide = 'BUY' | 'SELL';
 
@@ -7,17 +8,6 @@ export type QuoteSource = 'cnbc-delayed' | 'yahoo-delayed' | 'nasdaq-delayed';
 export type LegacyQuoteSource = QuoteSource | 'mock-deterministic';
 
 export type QuoteStatus = 'loading' | 'live' | 'partial' | 'unavailable';
-
-export interface AccountProfile {
-  id: AccountId;
-  name: string;
-  englishName: string;
-  monogram: string;
-  tagline: string;
-  focusLabel: string;
-  accentColor: string;
-  defaultWatchlist: string[];
-}
 
 export interface Position {
   symbol: string;
@@ -53,10 +43,38 @@ export interface AccountState {
 }
 
 export interface PersistedLedgerState {
-  schemaVersion: 1;
+  schemaVersion: 2;
   activeAccountId: AccountId;
   hasEnteredWorkspace: boolean;
   accounts: Record<AccountId, AccountState>;
+}
+
+export interface AccountSnapshotExport {
+  format: 'paperdesk-account-snapshot';
+  schemaVersion: 2;
+  storageKey: string;
+  accountId: AccountId;
+  accountName: string;
+  deepLink: string;
+  exportedAt: number;
+  account: AccountState;
+  valuation?: {
+    cash: number;
+    marketValue: number;
+    totalEquity: number;
+    startingCash: number;
+    unrealizedPnl: number;
+    realizedPnl: number;
+    totalPnl: number;
+    totalPnlPercent: number;
+    hasAllLiveQuotes: boolean;
+  };
+  localStoragePatch: {
+    schemaVersion: 2;
+    activeAccountId: AccountId;
+    hasEnteredWorkspace: true;
+    accounts: Partial<Record<AccountId, AccountState>>;
+  };
 }
 
 export interface StockMeta {

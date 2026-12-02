@@ -5,6 +5,7 @@ import type { OrderSide, PositionValuation } from '../types/trading';
 
 interface HoldingsTableProps {
   accountName: string;
+  availableCash: number;
   holdings: PositionValuation[];
   quickSymbols: string[];
   selectedSymbol: string;
@@ -14,6 +15,7 @@ interface HoldingsTableProps {
 
 export function HoldingsTable({
   accountName,
+  availableCash,
   holdings,
   quickSymbols,
   selectedSymbol,
@@ -28,7 +30,7 @@ export function HoldingsTable({
         </div>
         <h3>{accountName} 暫時未有任何美股持倉</h3>
         <p>
-          帳戶現有 USD $1,000,000 模擬可用現金。你可以直接在右側下單面板搜尋任何美股代號，或點選下方焦點股票開倉：
+          帳戶現有 USD {formatUsd(availableCash)} 模擬可用現金。你可以直接在右側下單面板搜尋任何美股代號，或點選下方焦點股票開倉：
         </p>
         <div className="empty-quick-picks">
           {quickSymbols.slice(0, 6).map((sym) => {
