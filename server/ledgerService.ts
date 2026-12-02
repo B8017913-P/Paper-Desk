@@ -12,17 +12,20 @@ import {
   type QuoteBatchResponse,
 } from './quoteService.js';
 import {
+  FEE_MODEL_ID,
   evaluateAccount,
   executeMarketOrder,
   normalizeTicker,
   roundMoney,
   roundShares,
+  roundUnitCost,
   type AccountState,
   type AccountValuation,
   type LegacyQuoteSource,
   type OrderSide,
   type Position,
   type StockQuote,
+  type TradeFeeBreakdown,
   type TradeFill,
 } from './tradingCore.js';
 
@@ -41,6 +44,7 @@ interface AccountRow {
   starting_cash: number;
   cash: number;
   realized_pnl: number;
+  total_fees: number | null;
   watchlist: unknown;
   updated_at: string | number;
 }
@@ -63,6 +67,13 @@ interface FillRow {
   shares: number;
   price: number;
   total: number;
+  fee_total: number | null;
+  fee_commission: number | null;
+  fee_platform: number | null;
+  fee_settlement: number | null;
+  fee_sec: number | null;
+  fee_taf: number | null;
+  net_cash_delta: number | null;
   realized_pnl: number | null;
   quote_source: string;
   note: string | null;
@@ -99,15 +110,44 @@ function parseWatchlist(raw: unknown, accountId: AccountId): string[] {
 }
 
 function rowToFill(row: FillRow): TradeFill {
+  const side: OrderSide = row.side === 'SELL' ? 'SELL' : 'BUY';
+  const total = Number(row.total);
+  const commission = Number(row.fee_commission ?? 0) || 0;
+  const platformFee = Number(row.fee_platform ?? 0) || 0;
+  const settlementFee = Number(row.fee_settlement ?? 0) || 0;
+  const secFee = Number(row.fee_sec ?? 0) || 0;
+  const tafFee = Number(row.fee_taf ?? 0) || 0;
+  const feeTotal =
+    row.fee_total !== null && row.fee_total !== undefined
+      ? Number(row.fee_total)
+      : roundMoney(commission + platformFee + settlementFee + secFee + tafFee);
+  const fees: TradeFeeBreakdown = {
+    model: FEE_MODEL_ID,
+    commission,
+    platformFee,
+    settlementFee,
+    secFee,
+    tafFee,
+    total: feeTotal,
+  };
+  const netCashDelta =
+    row.net_cash_delta !== null && row.net_cash_delta !== undefined
+      ? Number(row.net_cash_delta)
+      : side === 'BUY'
+        ? roundMoney(-(total + feeTotal))
+        : roundMoney(total - feeTotal);
+
   return {
     id: row.id,
     accountId: row.account_id as AccountId,
     symbol: row.symbol,
     name: row.name,
-    side: row.side === 'SELL' ? 'SELL' : 'BUY',
+    side,
     shares: Number(row.shares),
     price: Number(row.price),
-    total: Number(row.total),
+    total,
+    fees,
+    netCashDelta,
     realizedPnl: row.realized_pnl === null || row.realized_pnl === undefined ? null : Number(row.realized_pnl),
     quoteSource: (row.quote_source || 'cnbc-delayed') as LegacyQuoteSource,
     executedAt: Number(row.executed_at),
@@ -138,13 +178,21 @@ function assembleAccountState(
     }
   }
 
+  const fills = fillRows.map(rowToFill);
+  const summedFillFees = roundMoney(fills.reduce((acc, f) => acc + (f.fees?.total ?? 0), 0));
+  const storedTotalFees =
+    accountRow && accountRow.total_fees !== null && accountRow.total_fees !== undefined
+      ? Number(accountRow.total_fees)
+      : summedFillFees;
+
   return {
     id: accountId,
     startingCash: accountRow ? Number(accountRow.starting_cash) : STARTING_CASH_USD,
     cash: accountRow ? Number(accountRow.cash) : STARTING_CASH_USD,
     realizedPnl: accountRow ? Number(accountRow.realized_pnl) : 0,
+    totalFees: Number.isFinite(storedTotalFees) ? roundMoney(storedTotalFees) : summedFillFees,
     positions,
-    fills: fillRows.map(rowToFill),
+    fills,
     watchlist: parseWatchlist(accountRow?.watchlist, accountId),
     updatedAt: accountRow ? Number(accountRow.updated_at) : Date.now(),
   };
@@ -162,8 +210,8 @@ async function seedAccountsWithExecutor(exec: QueryExecutor): Promise<void> {
   const now = Date.now();
   for (const profile of ACCOUNT_PROFILES) {
     await exec.query(
-      `INSERT INTO paper_accounts (account_id, starting_cash, cash, realized_pnl, watchlist, updated_at)
-       VALUES ($1, $2, $3, 0, $4::jsonb, $5)
+      `INSERT INTO paper_accounts (account_id, starting_cash, cash, realized_pnl, total_fees, watchlist, updated_at)
+       VALUES ($1, $2, $3, 0, 0, $4::jsonb, $5)
        ON CONFLICT (account_id) DO NOTHING`,
       [
         profile.id,
@@ -189,7 +237,7 @@ async function loadAccountWithExecutor(
 ): Promise<AccountState> {
   const [accountRows, positionRows, fillRows] = await Promise.all([
     exec.query<AccountRow>(
-      `SELECT account_id, starting_cash, cash, realized_pnl, watchlist, updated_at
+      `SELECT account_id, starting_cash, cash, realized_pnl, total_fees, watchlist, updated_at
        FROM paper_accounts
        WHERE account_id = $1`,
       [accountId],
@@ -202,8 +250,9 @@ async function loadAccountWithExecutor(
       [accountId],
     ),
     exec.query<FillRow>(
-      `SELECT id, account_id, symbol, name, side, shares, price, total, realized_pnl,
-              quote_source, note, client_order_id, actor, executed_at
+      `SELECT id, account_id, symbol, name, side, shares, price, total,
+              fee_total, fee_commission, fee_platform, fee_settlement, fee_sec, fee_taf, net_cash_delta,
+              realized_pnl, quote_source, note, client_order_id, actor, executed_at
        FROM paper_fills
        WHERE account_id = $1
        ORDER BY executed_at DESC
@@ -232,7 +281,7 @@ export async function getAllAccountsState(options?: {
 
   const [accountRows, positionRows, fillRows] = await Promise.all([
     sql<AccountRow>(
-      `SELECT account_id, starting_cash, cash, realized_pnl, watchlist, updated_at
+      `SELECT account_id, starting_cash, cash, realized_pnl, total_fees, watchlist, updated_at
        FROM paper_accounts`,
     ),
     sql<PositionRow>(
@@ -241,8 +290,9 @@ export async function getAllAccountsState(options?: {
        ORDER BY symbol ASC`,
     ),
     sql<FillRow>(
-      `SELECT id, account_id, symbol, name, side, shares, price, total, realized_pnl,
-              quote_source, note, client_order_id, actor, executed_at
+      `SELECT id, account_id, symbol, name, side, shares, price, total,
+              fee_total, fee_commission, fee_platform, fee_settlement, fee_sec, fee_taf, net_cash_delta,
+              realized_pnl, quote_source, note, client_order_id, actor, executed_at
        FROM paper_fills
        ORDER BY executed_at DESC`,
     ),
@@ -448,8 +498,9 @@ export async function executeServerTrade(input: ServerTradeInput): Promise<Serve
   if (clientOrderId) {
     await ensureAccountsSeeded();
     const existing = await sql<FillRow>(
-      `SELECT id, account_id, symbol, name, side, shares, price, total, realized_pnl,
-              quote_source, note, client_order_id, actor, executed_at
+      `SELECT id, account_id, symbol, name, side, shares, price, total,
+              fee_total, fee_commission, fee_platform, fee_settlement, fee_sec, fee_taf, net_cash_delta,
+              realized_pnl, quote_source, note, client_order_id, actor, executed_at
        FROM paper_fills
        WHERE account_id = $1 AND client_order_id = $2
        LIMIT 1`,
@@ -489,7 +540,7 @@ export async function executeServerTrade(input: ServerTradeInput): Promise<Serve
     await seedAccountsWithExecutor(tx);
 
     const lockedRows = await tx.query<AccountRow>(
-      `SELECT account_id, starting_cash, cash, realized_pnl, watchlist, updated_at
+      `SELECT account_id, starting_cash, cash, realized_pnl, total_fees, watchlist, updated_at
        FROM paper_accounts
        WHERE account_id = $1
        FOR UPDATE`,
@@ -498,8 +549,9 @@ export async function executeServerTrade(input: ServerTradeInput): Promise<Serve
 
     if (clientOrderId) {
       const dupRows = await tx.query<FillRow>(
-        `SELECT id, account_id, symbol, name, side, shares, price, total, realized_pnl,
-                quote_source, note, client_order_id, actor, executed_at
+        `SELECT id, account_id, symbol, name, side, shares, price, total,
+                fee_total, fee_commission, fee_platform, fee_settlement, fee_sec, fee_taf, net_cash_delta,
+                realized_pnl, quote_source, note, client_order_id, actor, executed_at
          FROM paper_fills
          WHERE account_id = $1 AND client_order_id = $2
          LIMIT 1`,
@@ -578,12 +630,13 @@ export async function executeServerTrade(input: ServerTradeInput): Promise<Serve
 
     await tx.query(
       `UPDATE paper_accounts
-       SET cash = $2, realized_pnl = $3, watchlist = $4::jsonb, updated_at = $5
+       SET cash = $2, realized_pnl = $3, total_fees = $4, watchlist = $5::jsonb, updated_at = $6
        WHERE account_id = $1`,
       [
         input.accountId,
         nextAccount.cash,
         nextAccount.realizedPnl,
+        nextAccount.totalFees,
         JSON.stringify(nextAccount.watchlist.slice(0, MAX_WATCHLIST_SIZE)),
         nextAccount.updatedAt,
       ],
@@ -617,9 +670,10 @@ export async function executeServerTrade(input: ServerTradeInput): Promise<Serve
 
     await tx.query(
       `INSERT INTO paper_fills (
-         id, account_id, symbol, name, side, shares, price, total, realized_pnl,
-         quote_source, note, client_order_id, actor, executed_at
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+         id, account_id, symbol, name, side, shares, price, total,
+         fee_total, fee_commission, fee_platform, fee_settlement, fee_sec, fee_taf, net_cash_delta,
+         realized_pnl, quote_source, note, client_order_id, actor, executed_at
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)`,
       [
         fill.id,
         fill.accountId,
@@ -629,6 +683,13 @@ export async function executeServerTrade(input: ServerTradeInput): Promise<Serve
         fill.shares,
         fill.price,
         fill.total,
+        fill.fees.total,
+        fill.fees.commission,
+        fill.fees.platformFee,
+        fill.fees.settlementFee,
+        fill.fees.secFee,
+        fill.fees.tafFee,
+        fill.netCashDelta,
         fill.realizedPnl,
         fill.quoteSource,
         fill.note ?? null,
@@ -771,7 +832,7 @@ export async function resetServerAccount(accountId: AccountId): Promise<AccountS
     await tx.query(`DELETE FROM paper_fills WHERE account_id = $1`, [accountId]);
     await tx.query(
       `UPDATE paper_accounts
-       SET starting_cash = $2, cash = $3, realized_pnl = 0, watchlist = $4::jsonb, updated_at = $5
+       SET starting_cash = $2, cash = $3, realized_pnl = 0, total_fees = 0, watchlist = $4::jsonb, updated_at = $5
        WHERE account_id = $1`,
       [
         accountId,
@@ -813,13 +874,14 @@ export async function importServerAccountSnapshot(
     await tx.query(`DELETE FROM paper_fills WHERE account_id = $1`, [accountId]);
     await tx.query(
       `UPDATE paper_accounts
-       SET starting_cash = $2, cash = $3, realized_pnl = $4, watchlist = $5::jsonb, updated_at = $6
+       SET starting_cash = $2, cash = $3, realized_pnl = $4, total_fees = $5, watchlist = $6::jsonb, updated_at = $7
        WHERE account_id = $1`,
       [
         accountId,
         roundMoney(accountState.startingCash),
         roundMoney(accountState.cash),
         roundMoney(accountState.realizedPnl),
+        roundMoney(accountState.totalFees ?? 0),
         JSON.stringify(watchlist),
         now,
       ],
@@ -838,7 +900,7 @@ export async function importServerAccountSnapshot(
           cleanSym,
           (pos.name || cleanSym).slice(0, 120),
           roundShares(pos.shares),
-          roundMoney(pos.avgCost),
+          roundUnitCost(pos.avgCost),
           Number.isFinite(pos.updatedAt) ? Math.floor(pos.updatedAt) : now,
         ],
       );
@@ -847,21 +909,46 @@ export async function importServerAccountSnapshot(
     for (const fill of fillsList) {
       const cleanSym = normalizeDisplaySymbol(fill.symbol);
       if (!cleanSym || !fill.id) continue;
+      const side = fill.side === 'SELL' ? 'SELL' : 'BUY';
+      const total = roundMoney(fill.total);
+      const feeCommission = roundMoney(fill.fees?.commission ?? 0);
+      const feePlatform = roundMoney(fill.fees?.platformFee ?? 0);
+      const feeSettlement = roundMoney(fill.fees?.settlementFee ?? 0);
+      const feeSec = roundMoney(fill.fees?.secFee ?? 0);
+      const feeTaf = roundMoney(fill.fees?.tafFee ?? 0);
+      const feeTotal = roundMoney(
+        fill.fees?.total ?? feeCommission + feePlatform + feeSettlement + feeSec + feeTaf,
+      );
+      const netCashDelta =
+        typeof fill.netCashDelta === 'number' && Number.isFinite(fill.netCashDelta)
+          ? roundMoney(fill.netCashDelta)
+          : side === 'BUY'
+            ? roundMoney(-(total + feeTotal))
+            : roundMoney(total - feeTotal);
+
       await tx.query(
         `INSERT INTO paper_fills (
-           id, account_id, symbol, name, side, shares, price, total, realized_pnl,
-           quote_source, note, client_order_id, actor, executed_at
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+           id, account_id, symbol, name, side, shares, price, total,
+           fee_total, fee_commission, fee_platform, fee_settlement, fee_sec, fee_taf, net_cash_delta,
+           realized_pnl, quote_source, note, client_order_id, actor, executed_at
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
          ON CONFLICT (id) DO NOTHING`,
         [
           String(fill.id).slice(0, 128),
           accountId,
           cleanSym,
           (fill.name || cleanSym).slice(0, 120),
-          fill.side === 'SELL' ? 'SELL' : 'BUY',
+          side,
           roundShares(fill.shares),
           roundMoney(fill.price),
-          roundMoney(fill.total),
+          total,
+          feeTotal,
+          feeCommission,
+          feePlatform,
+          feeSettlement,
+          feeSec,
+          feeTaf,
+          netCashDelta,
           fill.realizedPnl === null ? null : roundMoney(fill.realizedPnl),
           String(fill.quoteSource || 'cnbc-delayed').slice(0, 40),
           fill.note ? String(fill.note).slice(0, MAX_NOTE_LENGTH) : null,

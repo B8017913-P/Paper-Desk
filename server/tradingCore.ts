@@ -1,4 +1,25 @@
 import type { AccountId } from './accountRegistry.js';
+import {
+  FEE_MODEL_ID,
+  FUTU_HK_US_FEE_SCHEDULE,
+  aggregateFeeBreakdowns,
+  calculateFutuUsOrderFees,
+  ceilCent,
+  computeMaxAffordableBuyShares,
+  createZeroFeeBreakdown,
+  type TradeFeeBreakdown,
+} from './feeSchedule.js';
+
+export {
+  FEE_MODEL_ID,
+  FUTU_HK_US_FEE_SCHEDULE,
+  aggregateFeeBreakdowns,
+  calculateFutuUsOrderFees,
+  ceilCent,
+  computeMaxAffordableBuyShares,
+  createZeroFeeBreakdown,
+  type TradeFeeBreakdown,
+};
 
 export type OrderSide = 'BUY' | 'SELL';
 
@@ -23,6 +44,8 @@ export interface TradeFill {
   shares: number;
   price: number;
   total: number;
+  fees: TradeFeeBreakdown;
+  netCashDelta: number;
   realizedPnl: number | null;
   quoteSource: LegacyQuoteSource;
   executedAt: number;
@@ -36,6 +59,7 @@ export interface AccountState {
   startingCash: number;
   cash: number;
   realizedPnl: number;
+  totalFees: number;
   positions: Record<string, Position>;
   fills: TradeFill[];
   watchlist: string[];
@@ -77,6 +101,8 @@ export interface AccountValuation {
   startingCash: number;
   unrealizedPnl: number;
   realizedPnl: number;
+  totalFees: number;
+  feeBreakdown: TradeFeeBreakdown;
   totalPnl: number;
   totalPnlPercent: number;
   hasAllLiveQuotes: boolean;
@@ -98,6 +124,10 @@ export type TradeResult = TradeExecutionResult | TradeExecutionError;
 
 export function roundMoney(value: number): number {
   return Math.round((value + Number.EPSILON) * 100) / 100;
+}
+
+export function roundUnitCost(value: number): number {
+  return Math.round((value + Number.EPSILON) * 10000) / 10000;
 }
 
 export function roundShares(value: number): number {
@@ -187,25 +217,31 @@ export function executeMarketOrder(params: {
     return { ok: false, error: '交易金額太細，請增加股數。' };
   }
 
+  const fees = calculateFutuUsOrderFees({ side, shares, price: fillPrice });
   const existing = account.positions[symbol];
   const nextPositions = { ...account.positions };
   let nextCash = account.cash;
   let nextRealizedPnl = account.realizedPnl;
+  const nextTotalFees = roundMoney((account.totalFees ?? 0) + fees.total);
   let fillRealizedPnl: number | null = null;
+  let netCashDelta = 0;
 
   if (side === 'BUY') {
-    if (orderTotal > account.cash + 0.0001) {
+    const totalCashRequired = roundMoney(orderTotal + fees.total);
+    if (totalCashRequired > account.cash + 0.0001) {
       return {
         ok: false,
-        error: `可用現金不足（需要 ${formatUsd(orderTotal)}，目前可用 ${formatUsd(account.cash)}）。`,
+        error: `可用現金不足（成交 ${formatUsd(orderTotal)} + 手續費 ${formatUsd(fees.total)} = 需付 ${formatUsd(totalCashRequired)}，目前可用 ${formatUsd(account.cash)}）。`,
       };
     }
 
-    nextCash = roundMoney(Math.max(0, account.cash - orderTotal));
+    nextCash = roundMoney(Math.max(0, account.cash - totalCashRequired));
+    netCashDelta = roundMoney(-totalCashRequired);
+
     if (existing) {
       const totalShares = roundShares(existing.shares + shares);
-      const totalCost = existing.shares * existing.avgCost + orderTotal;
-      const nextAvgCost = roundMoney(totalCost / totalShares);
+      const totalCost = existing.shares * existing.avgCost + totalCashRequired;
+      const nextAvgCost = roundUnitCost(totalCost / totalShares);
       nextPositions[symbol] = {
         ...existing,
         name: quote.name || existing.name,
@@ -218,7 +254,7 @@ export function executeMarketOrder(params: {
         symbol,
         name: quote.name || symbol,
         shares,
-        avgCost: fillPrice,
+        avgCost: roundUnitCost(totalCashRequired / shares),
         updatedAt: now,
       };
     }
@@ -233,10 +269,19 @@ export function executeMarketOrder(params: {
       };
     }
 
+    const netProceeds = roundMoney(orderTotal - fees.total);
+    if (account.cash + netProceeds < -0.0001) {
+      return {
+        ok: false,
+        error: `沽出金額不足以支付交易費用（成交 ${formatUsd(orderTotal)}，手續費 ${formatUsd(fees.total)}），且帳戶現金不足。`,
+      };
+    }
+
     const remainingShares = roundShares(existing.shares - shares);
-    fillRealizedPnl = roundMoney((fillPrice - existing.avgCost) * shares);
+    fillRealizedPnl = roundMoney(netProceeds - existing.avgCost * shares);
     nextRealizedPnl = roundMoney(account.realizedPnl + fillRealizedPnl);
-    nextCash = roundMoney(account.cash + orderTotal);
+    nextCash = roundMoney(Math.max(0, account.cash + netProceeds));
+    netCashDelta = netProceeds;
 
     if (remainingShares <= 0.00001) {
       delete nextPositions[symbol];
@@ -258,6 +303,8 @@ export function executeMarketOrder(params: {
     shares,
     price: fillPrice,
     total: orderTotal,
+    fees,
+    netCashDelta,
     realizedPnl: fillRealizedPnl,
     quoteSource: quote.source,
     executedAt: now,
@@ -274,6 +321,7 @@ export function executeMarketOrder(params: {
     ...account,
     cash: nextCash,
     realizedPnl: nextRealizedPnl,
+    totalFees: nextTotalFees,
     positions: nextPositions,
     fills: [fill, ...account.fills],
     watchlist: nextWatchlist,
@@ -341,6 +389,12 @@ export function evaluateAccount(
     account.startingCash > 0
       ? Number(((totalPnl / account.startingCash) * 100).toFixed(2))
       : 0;
+  const feeBreakdown = aggregateFeeBreakdowns(account.fills.map((fill) => fill.fees));
+  const totalFees = roundMoney(
+    typeof account.totalFees === 'number' && Number.isFinite(account.totalFees)
+      ? Math.max(account.totalFees, feeBreakdown.total)
+      : feeBreakdown.total,
+  );
 
   return {
     cash: roundMoney(account.cash),
@@ -349,6 +403,8 @@ export function evaluateAccount(
     startingCash: account.startingCash,
     unrealizedPnl,
     realizedPnl: roundMoney(account.realizedPnl),
+    totalFees,
+    feeBreakdown,
     totalPnl,
     totalPnlPercent,
     hasAllLiveQuotes,

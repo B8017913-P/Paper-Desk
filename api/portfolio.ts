@@ -26,7 +26,15 @@ import {
   type QuoteFetcher,
 } from '../server/ledgerService.js';
 import { normalizeDisplaySymbol } from '../server/quoteService.js';
-import type { AccountState, LegacyQuoteSource, Position, TradeFill } from '../server/tradingCore.js';
+import {
+  FEE_MODEL_ID,
+  roundMoney,
+  type AccountState,
+  type LegacyQuoteSource,
+  type Position,
+  type TradeFeeBreakdown,
+  type TradeFill,
+} from '../server/tradingCore.js';
 
 export interface PortfolioHandlerOptions {
   env?: Record<string, string | undefined>;
@@ -152,6 +160,51 @@ function sanitizeImportedAccountPayload(
       ) {
         const cleanSym = normalizeDisplaySymbol(fill.symbol);
         if (!cleanSym) continue;
+        const grossTotal =
+          typeof fill.total === 'number' && Number.isFinite(fill.total)
+            ? roundMoney(fill.total)
+            : roundMoney(fill.shares * fill.price);
+        const rawFees = fill.fees as Partial<TradeFeeBreakdown> | undefined;
+        const commission =
+          typeof rawFees?.commission === 'number' && Number.isFinite(rawFees.commission) && rawFees.commission >= 0
+            ? roundMoney(rawFees.commission)
+            : 0;
+        const platformFee =
+          typeof rawFees?.platformFee === 'number' && Number.isFinite(rawFees.platformFee) && rawFees.platformFee >= 0
+            ? roundMoney(rawFees.platformFee)
+            : 0;
+        const settlementFee =
+          typeof rawFees?.settlementFee === 'number' && Number.isFinite(rawFees.settlementFee) && rawFees.settlementFee >= 0
+            ? roundMoney(rawFees.settlementFee)
+            : 0;
+        const secFee =
+          typeof rawFees?.secFee === 'number' && Number.isFinite(rawFees.secFee) && rawFees.secFee >= 0
+            ? roundMoney(rawFees.secFee)
+            : 0;
+        const tafFee =
+          typeof rawFees?.tafFee === 'number' && Number.isFinite(rawFees.tafFee) && rawFees.tafFee >= 0
+            ? roundMoney(rawFees.tafFee)
+            : 0;
+        const feeTotal =
+          typeof rawFees?.total === 'number' && Number.isFinite(rawFees.total) && rawFees.total >= 0
+            ? roundMoney(rawFees.total)
+            : roundMoney(commission + platformFee + settlementFee + secFee + tafFee);
+        const fees: TradeFeeBreakdown = {
+          model: FEE_MODEL_ID,
+          commission,
+          platformFee,
+          settlementFee,
+          secFee,
+          tafFee,
+          total: feeTotal,
+        };
+        const netCashDelta =
+          typeof fill.netCashDelta === 'number' && Number.isFinite(fill.netCashDelta)
+            ? roundMoney(fill.netCashDelta)
+            : fill.side === 'BUY'
+              ? roundMoney(-(grossTotal + feeTotal))
+              : roundMoney(grossTotal - feeTotal);
+
         fills.push({
           id: fill.id,
           accountId: expectedAccountId,
@@ -160,10 +213,9 @@ function sanitizeImportedAccountPayload(
           side: fill.side,
           shares: fill.shares,
           price: fill.price,
-          total:
-            typeof fill.total === 'number' && Number.isFinite(fill.total)
-              ? fill.total
-              : fill.shares * fill.price,
+          total: grossTotal,
+          fees,
+          netCashDelta,
           realizedPnl:
             typeof fill.realizedPnl === 'number' && Number.isFinite(fill.realizedPnl)
               ? fill.realizedPnl
@@ -178,6 +230,12 @@ function sanitizeImportedAccountPayload(
       }
     }
   }
+
+  const summedFees = roundMoney(fills.reduce((acc, item) => acc + item.fees.total, 0));
+  const totalFees =
+    typeof record.totalFees === 'number' && Number.isFinite(record.totalFees) && record.totalFees >= 0
+      ? roundMoney(Math.max(record.totalFees, summedFees))
+      : summedFees;
 
   const watchlist = Array.isArray(record.watchlist)
     ? Array.from(
@@ -210,6 +268,7 @@ function sanitizeImportedAccountPayload(
       startingCash,
       cash,
       realizedPnl,
+      totalFees,
       positions,
       fills,
       watchlist: watchlist.length > 0 ? watchlist : [...ACCOUNT_MAP[expectedAccountId].defaultWatchlist],

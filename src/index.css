@@ -1000,8 +1000,76 @@ button {
 .allocation-legend {
   display: flex;
   justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
   font-size: 11px;
   color: var(--ink-muted);
+}
+
+.portfolio-fee-summary {
+  color: var(--ink-secondary);
+}
+
+.fee-accent {
+  color: var(--brass-bright);
+  font-weight: 600;
+}
+
+.ticket-fee-pill {
+  color: var(--brass-bright);
+  border-color: rgba(217, 164, 65, 0.34);
+  background: rgba(217, 164, 65, 0.1);
+}
+
+.fee-breakdown-box {
+  padding: 8px 9px;
+  border-radius: 8px;
+  background: rgba(217, 164, 65, 0.055);
+  border: 1px solid rgba(217, 164, 65, 0.2);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.fee-breakdown-head {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.fee-total-val {
+  color: var(--brass-bright);
+  font-weight: 600;
+}
+
+.fee-breakdown-items {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding-top: 4px;
+  border-top: 1px dashed rgba(217, 164, 65, 0.2);
+  font-size: 11px;
+  color: var(--ink-secondary);
+}
+
+.fee-item-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.fee-item-row.is-muted {
+  color: var(--ink-muted);
+}
+
+.fee-cell-total {
+  color: var(--brass-bright);
+  font-weight: 600;
+}
+
+.fee-cell-breakdown {
+  color: var(--ink-muted);
+  font-size: 10.5px;
 }
 
 /* =========================================================

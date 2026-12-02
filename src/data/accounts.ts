@@ -36,6 +36,7 @@ export function createInitialAccountState(id: AccountId): AccountState {
     startingCash: STARTING_CASH_USD,
     cash: STARTING_CASH_USD,
     realizedPnl: 0,
+    totalFees: 0,
     positions: {},
     fills: [],
     watchlist: [...profile.defaultWatchlist],

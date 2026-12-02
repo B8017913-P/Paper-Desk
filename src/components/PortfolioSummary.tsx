@@ -194,6 +194,8 @@ export function PortfolioSummary({
             <strong className={realizedClass}>
               {formatUsd(valuation.realizedPnl, { signed: true })}
             </strong>
+            {' · '}累計費用{' '}
+            <strong className="fee-accent">{formatUsd(valuation.totalFees)}</strong>
           </span>
         </div>
       </div>
@@ -204,6 +206,16 @@ export function PortfolioSummary({
         </div>
         <div className="allocation-legend mono">
           <span>美股持倉 {equityPct.toFixed(1)}%</span>
+          <span
+            className="portfolio-fee-summary"
+            title="按富途香港美股標準計算：佣金 $0.0049/股（最低 $0.99）、固定平台費 $0.005/股（最低 $1.00）、交收費 $0.003/股、沽出 SEC 規費 0.00206%（最低 $0.01）、FINRA TAF 2026 Q4 暫免"
+          >
+            累計費用 {formatUsd(valuation.totalFees)}（佣金{' '}
+            {formatUsd(valuation.feeBreakdown.commission)} · 平台費{' '}
+            {formatUsd(valuation.feeBreakdown.platformFee)} · 交收{' '}
+            {formatUsd(valuation.feeBreakdown.settlementFee)} · SEC{' '}
+            {formatUsd(valuation.feeBreakdown.secFee)}）
+          </span>
           <span>現金儲備 {cashPct.toFixed(1)}%</span>
         </div>
       </div>

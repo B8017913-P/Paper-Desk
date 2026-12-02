@@ -1,4 +1,11 @@
 export {
+  FEE_MODEL_ID,
+  FUTU_HK_US_FEE_SCHEDULE,
+  aggregateFeeBreakdowns,
+  calculateFutuUsOrderFees,
+  ceilCent,
+  computeMaxAffordableBuyShares,
+  createZeroFeeBreakdown,
   evaluateAccount,
   executeMarketOrder,
   formatPercent,
@@ -8,4 +15,5 @@ export {
   normalizeTicker,
   roundMoney,
   roundShares,
+  roundUnitCost,
 } from '../../server/tradingCore';

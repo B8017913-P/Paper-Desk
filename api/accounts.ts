@@ -9,10 +9,12 @@ import {
   resolveAccountId,
 } from '../server/accountRegistry.js';
 import { getStorageBackend } from '../server/db.js';
+import { FUTU_HK_US_FEE_SCHEDULE } from '../server/feeSchedule.js';
 
 const API_CONTRACT = {
   storage: 'postgres',
   authHeaders: ['X-PaperDesk-Token', 'Authorization: Bearer <token>'],
+  feeSchedule: FUTU_HK_US_FEE_SCHEDULE,
   endpoints: {
     accounts: 'GET /api/accounts',
     quotes: 'GET /api/quotes?symbols=AAPL,BRK.B',

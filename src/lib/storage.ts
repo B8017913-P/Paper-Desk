@@ -12,12 +12,15 @@ import {
   isAccountId,
   resolveAccountId,
 } from '../data/accounts';
+import { FEE_MODEL_ID, roundMoney } from './tradingEngine';
 import type {
   AccountId,
   AccountSnapshotExport,
   AccountState,
   AccountValuation,
   PersistedLedgerState,
+  TradeFeeBreakdown,
+  TradeFill,
 } from '../types/trading';
 
 export { LEDGER_SCHEMA_VERSION, STORAGE_KEY };
@@ -90,20 +93,81 @@ export function sanitizeAccountState(
     }
   }
 
-  const fills = Array.isArray(record.fills)
-    ? record.fills.filter(
-        (fill) =>
-          fill &&
-          typeof fill === 'object' &&
-          typeof fill.id === 'string' &&
-          typeof fill.symbol === 'string' &&
-          (fill.side === 'BUY' || fill.side === 'SELL') &&
-          typeof fill.shares === 'number' &&
-          Number.isFinite(fill.shares) &&
-          typeof fill.price === 'number' &&
-          Number.isFinite(fill.price),
-      )
+  const fills: TradeFill[] = Array.isArray(record.fills)
+    ? record.fills
+        .filter(
+          (fill) =>
+            fill &&
+            typeof fill === 'object' &&
+            typeof fill.id === 'string' &&
+            typeof fill.symbol === 'string' &&
+            (fill.side === 'BUY' || fill.side === 'SELL') &&
+            typeof fill.shares === 'number' &&
+            Number.isFinite(fill.shares) &&
+            typeof fill.price === 'number' &&
+            Number.isFinite(fill.price),
+        )
+        .map((fill) => {
+          const total =
+            typeof fill.total === 'number' && Number.isFinite(fill.total)
+              ? roundMoney(fill.total)
+              : roundMoney(fill.shares * fill.price);
+          const rawFees = fill.fees as Partial<TradeFeeBreakdown> | undefined;
+          const commission =
+            typeof rawFees?.commission === 'number' && Number.isFinite(rawFees.commission) && rawFees.commission >= 0
+              ? roundMoney(rawFees.commission)
+              : 0;
+          const platformFee =
+            typeof rawFees?.platformFee === 'number' && Number.isFinite(rawFees.platformFee) && rawFees.platformFee >= 0
+              ? roundMoney(rawFees.platformFee)
+              : 0;
+          const settlementFee =
+            typeof rawFees?.settlementFee === 'number' && Number.isFinite(rawFees.settlementFee) && rawFees.settlementFee >= 0
+              ? roundMoney(rawFees.settlementFee)
+              : 0;
+          const secFee =
+            typeof rawFees?.secFee === 'number' && Number.isFinite(rawFees.secFee) && rawFees.secFee >= 0
+              ? roundMoney(rawFees.secFee)
+              : 0;
+          const tafFee =
+            typeof rawFees?.tafFee === 'number' && Number.isFinite(rawFees.tafFee) && rawFees.tafFee >= 0
+              ? roundMoney(rawFees.tafFee)
+              : 0;
+          const feeTotal =
+            typeof rawFees?.total === 'number' && Number.isFinite(rawFees.total) && rawFees.total >= 0
+              ? roundMoney(rawFees.total)
+              : roundMoney(commission + platformFee + settlementFee + secFee + tafFee);
+          const fees: TradeFeeBreakdown = {
+            model: FEE_MODEL_ID,
+            commission,
+            platformFee,
+            settlementFee,
+            secFee,
+            tafFee,
+            total: feeTotal,
+          };
+          const netCashDelta =
+            typeof fill.netCashDelta === 'number' && Number.isFinite(fill.netCashDelta)
+              ? roundMoney(fill.netCashDelta)
+              : fill.side === 'BUY'
+                ? roundMoney(-(total + feeTotal))
+                : roundMoney(total - feeTotal);
+
+          return {
+            ...fill,
+            accountId: id,
+            total,
+            fees,
+            netCashDelta,
+          };
+        })
     : [];
+
+  const summedFees = roundMoney(fills.reduce((acc, item) => acc + item.fees.total, 0));
+  const totalFees =
+    typeof record.totalFees === 'number' && Number.isFinite(record.totalFees) && record.totalFees >= 0
+      ? roundMoney(Math.max(record.totalFees, summedFees))
+      : summedFees;
 
   const watchlist = Array.isArray(record.watchlist)
     ? Array.from(
@@ -132,6 +196,7 @@ export function sanitizeAccountState(
     startingCash,
     cash,
     realizedPnl,
+    totalFees,
     positions,
     fills,
     watchlist: watchlist.length > 0 ? watchlist : [...ACCOUNT_MAP[id].defaultWatchlist],
@@ -210,6 +275,7 @@ export function buildAccountSnapshotExport(
             startingCash: options.valuation.startingCash,
             unrealizedPnl: options.valuation.unrealizedPnl,
             realizedPnl: options.valuation.realizedPnl,
+            totalFees: options.valuation.totalFees,
             totalPnl: options.valuation.totalPnl,
             totalPnlPercent: options.valuation.totalPnlPercent,
             hasAllLiveQuotes: options.valuation.hasAllLiveQuotes,

@@ -10,7 +10,15 @@ import {
 } from 'lucide-react';
 import { STOCK_CATALOG_MAP } from '../data/symbols';
 import { formatQuoteSourceLabel, searchLocalCatalog, searchSymbolsHybrid } from '../lib/marketData';
-import { formatPercent, formatShares, formatUsd, normalizeTicker } from '../lib/tradingEngine';
+import {
+  calculateFutuUsOrderFees,
+  computeMaxAffordableBuyShares,
+  formatPercent,
+  formatShares,
+  formatUsd,
+  normalizeTicker,
+  roundMoney,
+} from '../lib/tradingEngine';
 import type {
   AccountState,
   OrderSide,
@@ -113,14 +121,36 @@ export function TradeTicket({
     return Math.floor((numericValue / quotePrice) * 10000) / 10000;
   }, [numericValue, inputMode, quotePrice]);
 
-  const estimatedTotal = useMemo(() => {
+  const estimatedNotional = useMemo(() => {
     if (quotePrice <= 0) return 0;
-    return Math.round(computedShares * quotePrice * 100) / 100;
+    return roundMoney(computedShares * roundMoney(quotePrice));
   }, [computedShares, quotePrice]);
 
-  const maxBuyShares = useMemo(() => {
+  const estimatedFees = useMemo(() => {
+    if (quotePrice <= 0 || computedShares <= 0) return null;
+    return calculateFutuUsOrderFees({
+      side,
+      shares: computedShares,
+      price: roundMoney(quotePrice),
+    });
+  }, [side, computedShares, quotePrice]);
+
+  const estimatedTotalFees = estimatedFees?.total ?? 0;
+
+  const estimatedCashImpact = useMemo(() => {
+    if (quotePrice <= 0 || computedShares <= 0) return 0;
+    return side === 'BUY'
+      ? roundMoney(estimatedNotional + estimatedTotalFees)
+      : roundMoney(estimatedNotional - estimatedTotalFees);
+  }, [side, quotePrice, computedShares, estimatedNotional, estimatedTotalFees]);
+
+  const maxBuyWholeShares = useMemo(() => {
     if (quotePrice <= 0) return 0;
-    return Math.floor(account.cash / quotePrice);
+    return computeMaxAffordableBuyShares({
+      cash: account.cash,
+      price: quotePrice,
+      wholeSharesOnly: true,
+    });
   }, [account.cash, quotePrice]);
 
   const validationError = useMemo(() => {
@@ -135,11 +165,14 @@ export function TradeTicket({
     if (computedShares <= 0) {
       return '請輸入有效股數或金額。';
     }
-    if (side === 'BUY' && estimatedTotal > account.cash + 0.0001) {
-      return `可用現金不足（需要 ${formatUsd(estimatedTotal)}，可用 ${formatUsd(account.cash)}）。`;
+    if (side === 'BUY' && estimatedCashImpact > account.cash + 0.0001) {
+      return `可用現金不足（成交 ${formatUsd(estimatedNotional)} + 手續費 ${formatUsd(estimatedTotalFees)} = 需付 ${formatUsd(estimatedCashImpact)}，可用 ${formatUsd(account.cash)}）。`;
     }
     if (side === 'SELL' && computedShares > heldShares + 0.00001) {
       return `超出可沽持倉（最多可沽 ${formatShares(heldShares)} 股）。`;
+    }
+    if (side === 'SELL' && account.cash + estimatedCashImpact < -0.0001) {
+      return `沽出金額不足以支付交易費用（手續費 ${formatUsd(estimatedTotalFees)}），且帳戶可用現金不足。`;
     }
     return null;
   }, [
@@ -150,14 +183,16 @@ export function TradeTicket({
     accountName,
     selectedSymbol,
     computedShares,
-    estimatedTotal,
+    estimatedNotional,
+    estimatedTotalFees,
+    estimatedCashImpact,
     account.cash,
   ]);
 
   const postTradeCash =
     side === 'BUY'
-      ? Math.max(0, account.cash - estimatedTotal)
-      : account.cash + estimatedTotal;
+      ? roundMoney(Math.max(0, account.cash - estimatedCashImpact))
+      : roundMoney(Math.max(0, account.cash + estimatedCashImpact));
 
   const positive = (quote?.changePercent ?? 0) >= 0;
 
@@ -192,12 +227,20 @@ export function TradeTicket({
       return;
     }
     if (preset.cashRatio !== undefined && quotePrice > 0 && account.cash > 0) {
-      const targetCash = account.cash * preset.cashRatio;
-      const wholeShares = Math.floor(targetCash / quotePrice);
+      const targetBudget = roundMoney(account.cash * preset.cashRatio);
+      const wholeShares = computeMaxAffordableBuyShares({
+        cash: targetBudget,
+        price: quotePrice,
+        wholeSharesOnly: true,
+      });
       const qty =
         wholeShares >= 1
-          ? Math.min(wholeShares, maxBuyShares)
-          : Math.floor((targetCash / quotePrice) * 10000) / 10000;
+          ? Math.min(wholeShares, maxBuyWholeShares)
+          : computeMaxAffordableBuyShares({
+              cash: targetBudget,
+              price: quotePrice,
+              wholeSharesOnly: false,
+            });
       if (qty > 0) {
         setRawInput(String(Number.isInteger(qty) ? qty : Number(qty.toFixed(4))));
       }
@@ -254,7 +297,12 @@ export function TradeTicket({
           <span className="ticket-kicker">MARKET ORDER · 市價下單</span>
           <h2 className="ticket-heading">{accountName} 下單席</h2>
         </div>
-        <span className="ticket-sim-pill">模擬免佣</span>
+        <span
+          className="ticket-sim-pill ticket-fee-pill"
+          title="參考富途證券(香港)美股固定式費率：佣金 $0.0049/股（最低 $0.99）+ 平台費 $0.005/股（最低 $1.00）+ 交收費 $0.003/股 + 沽出 SEC 規費 0.00206%（最低 $0.01）"
+        >
+          富途美股費率
+        </span>
       </div>
 
       {/* Ticker Search */}
@@ -460,7 +508,7 @@ export function TradeTicket({
               onClick={() => {
                 if (inputMode !== 'amount') {
                   setInputMode('amount');
-                  setRawInput(estimatedTotal > 0 ? String(Math.round(estimatedTotal)) : '500');
+                  setRawInput(estimatedNotional > 0 ? String(Math.round(estimatedNotional)) : '500');
                 }
               }}
             >
@@ -573,12 +621,50 @@ export function TradeTicket({
             <span className="mono">{quote ? formatUsd(quote.price) : '報價暫時不可用'}</span>
           </div>
           <div className="summary-row">
-            <span>模擬手續費</span>
-            <span className="mono">$0.00</span>
+            <span>預計成交金額</span>
+            <span className="mono">{quote ? formatUsd(estimatedNotional) : '—'}</span>
           </div>
+
+          <div className="fee-breakdown-box" aria-label="預估富途美股交易費用明細">
+            <div className="summary-row fee-breakdown-head">
+              <span>預估交易費用（富途香港標準）</span>
+              <span className="mono fee-total-val">
+                {estimatedFees ? formatUsd(estimatedFees.total) : '—'}
+              </span>
+            </div>
+            {estimatedFees ? (
+              <div className="fee-breakdown-items mono">
+                <div className="fee-item-row">
+                  <span>佣金（$0.0049/股，最低$0.99）</span>
+                  <span>{formatUsd(estimatedFees.commission)}</span>
+                </div>
+                <div className="fee-item-row">
+                  <span>平台使用費（固定式 $0.005/股，最低$1）</span>
+                  <span>{formatUsd(estimatedFees.platformFee)}</span>
+                </div>
+                <div className="fee-item-row">
+                  <span>交收費（$0.003/股）</span>
+                  <span>{formatUsd(estimatedFees.settlementFee)}</span>
+                </div>
+                {side === 'SELL' ? (
+                  <>
+                    <div className="fee-item-row">
+                      <span>SEC 證監會規費（0.00206%，最低$0.01）</span>
+                      <span>{formatUsd(estimatedFees.secFee)}</span>
+                    </div>
+                    <div className="fee-item-row is-muted">
+                      <span>FINRA 交易活動費（2026 Q4 暫免）</span>
+                      <span>{formatUsd(estimatedFees.tafFee)}</span>
+                    </div>
+                  </>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+
           <div className="summary-row summary-row-total">
-            <span>{side === 'BUY' ? '預計扣減現金' : '預計收回現金'}</span>
-            <span className="mono">{quote ? formatUsd(estimatedTotal) : '—'}</span>
+            <span>{side === 'BUY' ? '預計扣減現金（含費用）' : '預計實收現金（扣費用）'}</span>
+            <span className="mono">{quote ? formatUsd(estimatedCashImpact) : '—'}</span>
           </div>
           <div className="summary-row">
             <span>成交後可用現金</span>
@@ -606,7 +692,7 @@ export function TradeTicket({
 
         <p className="ticket-disclaimer">
           <ShieldAlert size={13} />
-          此為虛擬證券模擬下單，以最新市場報價即時撮合，不涉及真實資金或真實券商交收。
+          此為虛擬證券模擬下單，以最新市場報價即時撮合並按富途香港美股標準計費，不涉及真實資金或真實券商交收。
         </p>
       </form>
     </aside>

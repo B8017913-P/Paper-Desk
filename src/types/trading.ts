@@ -10,6 +10,7 @@ export type {
   StockQuote,
   TradeExecutionError,
   TradeExecutionResult,
+  TradeFeeBreakdown,
   TradeFill,
   TradeResult,
 } from '../../server/tradingCore';
@@ -41,6 +42,7 @@ export interface AccountSnapshotExport {
     startingCash: number;
     unrealizedPnl: number;
     realizedPnl: number;
+    totalFees: number;
     totalPnl: number;
     totalPnlPercent: number;
     hasAllLiveQuotes: boolean;

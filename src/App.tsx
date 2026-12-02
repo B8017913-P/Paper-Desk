@@ -767,11 +767,16 @@ export function App() {
       setSyncInfo((prev) => ({ ...prev, lastSyncedAt: Date.now() }));
 
       const fill = serverResult.fill;
+      const feeText = `費用 ${formatUsd(fill.fees?.total ?? 0)}`;
+      const cashText =
+        fill.side === 'BUY'
+          ? `實付 ${formatUsd(Math.abs(fill.netCashDelta ?? fill.total + (fill.fees?.total ?? 0)))}`
+          : `實收 ${formatUsd(fill.netCashDelta ?? fill.total - (fill.fees?.total ?? 0))}`;
       setToast({
         id: fill.id,
         tone: fill.side === 'BUY' ? 'buy' : 'sell',
         title: `${activeProfile.name} · 模擬${fill.side === 'BUY' ? '買入' : '沽出'}成交（已同步）`,
-        detail: `${fill.symbol} ${formatShares(fill.shares)} 股 @ ${formatUsd(fill.price)}（總額 ${formatUsd(fill.total)}）`,
+        detail: `${fill.symbol} ${formatShares(fill.shares)} 股 @ ${formatUsd(fill.price)} · ${feeText}（${cashText}）`,
       });
       return { ok: true };
     }
@@ -798,11 +803,16 @@ export function App() {
     setLedger(nextLedger);
 
     const fill = result.fill;
+    const feeText = `費用 ${formatUsd(fill.fees.total)}`;
+    const cashText =
+      fill.side === 'BUY'
+        ? `實付 ${formatUsd(Math.abs(fill.netCashDelta))}`
+        : `實收 ${formatUsd(fill.netCashDelta)}`;
     setToast({
       id: fill.id,
       tone: fill.side === 'BUY' ? 'buy' : 'sell',
       title: `${activeProfile.name} · 本機模擬${fill.side === 'BUY' ? '買入' : '沽出'}成交`,
-      detail: `${fill.symbol} ${formatShares(fill.shares)} 股 @ ${formatUsd(fill.price)}（未連線伺服器，點右上「連接帳本」可共享）`,
+      detail: `${fill.symbol} ${formatShares(fill.shares)} 股 @ ${formatUsd(fill.price)} · ${feeText}（${cashText}，未連線伺服器）`,
     });
 
     return { ok: true };
@@ -1182,7 +1192,7 @@ export function App() {
 
       <footer className="ws-footer">
         <span>
-          紙盤 PaperDesk · 虛擬投資／模擬交易平台（非真實券商、無存款、無真實資金交易）
+          紙盤 PaperDesk · 虛擬投資／模擬交易平台（非真實券商、無存款、無真實資金交易；按富途香港美股標準計費）
         </span>
         <span className="mono">
           {quoteStatus === 'unavailable'

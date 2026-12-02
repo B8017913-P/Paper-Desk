@@ -59,7 +59,9 @@ export function HoldingsTable({
           <tr>
             <th>股票</th>
             <th className="num">股數</th>
-            <th className="num">平均成本</th>
+            <th className="num" title="含買入佣金、平台費及交收費之攤薄每股成本">
+              平均成本
+            </th>
             <th className="num">最新價</th>
             <th className="num">持倉市值</th>
             <th className="num">未實現盈虧</th>

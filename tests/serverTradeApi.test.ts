@@ -196,7 +196,7 @@ describe('PaperDesk server-side ledger & authenticated trade API', () => {
     );
     expect(crossReset.status).toBe(403);
 
-    // thiel token works via alias "til" and only modifies thiel
+    // thiel token works via alias "til" and only modifies thiel (10 PLTR @ $50 = $500 + $2.02 Futu fees = $502.02)
     const thielBuy = await handleTradePost(
       new Request('https://paper-desk-0440.apps.grok.bot/api/trade', {
         method: 'POST',
@@ -211,10 +211,17 @@ describe('PaperDesk server-side ledger & authenticated trade API', () => {
     expect(thielBuy.status).toBe(200);
     const thielBody = (await thielBuy.json()) as {
       accountId: string;
-      account: { cash: number; positions: Record<string, { shares: number }> };
+      fill: { fees: { commission: number; platformFee: number; settlementFee: number; total: number }; netCashDelta: number };
+      account: { cash: number; totalFees: number; positions: Record<string, { shares: number }> };
     };
     expect(thielBody.accountId).toBe('thiel');
-    expect(thielBody.account.cash).toBe(2_500);
+    expect(thielBody.fill.fees.commission).toBe(0.99);
+    expect(thielBody.fill.fees.platformFee).toBe(1.0);
+    expect(thielBody.fill.fees.settlementFee).toBe(0.03);
+    expect(thielBody.fill.fees.total).toBe(2.02);
+    expect(thielBody.fill.netCashDelta).toBe(-502.02);
+    expect(thielBody.account.cash).toBe(2_497.98);
+    expect(thielBody.account.totalFees).toBe(2.02);
     expect(thielBody.account.positions.PLTR.shares).toBe(10);
 
     // Verify via admin token that duan, buffett, pelosi remain untouched at $3,000
@@ -226,16 +233,17 @@ describe('PaperDesk server-side ledger & authenticated trade API', () => {
     );
     expect(adminAll.status).toBe(200);
     const allData = (await adminAll.json()) as {
-      accounts: Record<string, { cash: number }>;
+      accounts: Record<string, { cash: number; totalFees: number }>;
     };
     expect(allData.accounts.duan.cash).toBe(3_000);
-    expect(allData.accounts.thiel.cash).toBe(2_500);
+    expect(allData.accounts.thiel.cash).toBe(2_497.98);
+    expect(allData.accounts.thiel.totalFees).toBe(2.02);
     expect(allData.accounts.buffett.cash).toBe(3_000);
     expect(allData.accounts.pelosi.cash).toBe(3_000);
   });
 
-  it('persists buys, amountUsd sizing, idempotent clientOrderId replays, sells with realized P/L, and resets', async () => {
-    // 1. duan buys 4 AAPL @ $250 = $1,000 with clientOrderId + rationale note
+  it('persists buys, amountUsd sizing, Futu HK fee breakdowns, idempotent replays, sells with net P/L, and resets', async () => {
+    // 1. duan buys 4 AAPL @ $250 = $1,000 + $2.01 fees ($0.99 comm + $1.00 platform + $0.02 settlement) = $1,002.01
     const buy1 = await handleTradePost(
       new Request('https://paper-desk-0440.apps.grok.bot/api/trade', {
         method: 'POST',
@@ -257,19 +265,39 @@ describe('PaperDesk server-side ledger & authenticated trade API', () => {
     const buy1Json = (await buy1.json()) as {
       ok: boolean;
       idempotentReplay: boolean;
-      fill: { id: string; note?: string; actor?: string; total: number };
-      account: { cash: number; positions: Record<string, { shares: number; avgCost: number }> };
+      fill: {
+        id: string;
+        note?: string;
+        actor?: string;
+        total: number;
+        netCashDelta: number;
+        fees: { commission: number; platformFee: number; settlementFee: number; secFee: number; tafFee: number; total: number };
+      };
+      account: { cash: number; totalFees: number; positions: Record<string, { shares: number; avgCost: number }> };
+      valuation: { totalFees: number; feeBreakdown: { total: number } };
     };
     expect(buy1Json.ok).toBe(true);
     expect(buy1Json.idempotentReplay).toBe(false);
     expect(buy1Json.fill.total).toBe(1_000);
+    expect(buy1Json.fill.fees).toEqual({
+      model: 'futu-hk-us-fixed',
+      commission: 0.99,
+      platformFee: 1.0,
+      settlementFee: 0.02,
+      secFee: 0,
+      tafFee: 0,
+      total: 2.01,
+    });
+    expect(buy1Json.fill.netCashDelta).toBe(-1_002.01);
     expect(buy1Json.fill.note).toBe('商業模式清晰，建立首筆底倉');
     expect(buy1Json.fill.actor).toBe('agent:duan');
-    expect(buy1Json.account.cash).toBe(2_000);
+    expect(buy1Json.account.cash).toBe(1_997.99);
+    expect(buy1Json.account.totalFees).toBe(2.01);
+    expect(buy1Json.valuation.totalFees).toBe(2.01);
     expect(buy1Json.account.positions.AAPL.shares).toBe(4);
-    expect(buy1Json.account.positions.AAPL.avgCost).toBe(250);
+    expect(buy1Json.account.positions.AAPL.avgCost).toBe(250.5025);
 
-    // 2. Idempotent replay with same clientOrderId does NOT double-buy
+    // 2. Idempotent replay with same clientOrderId does NOT double-buy or double-charge fees
     const replay = await handleTradePost(
       new Request('https://paper-desk-0440.apps.grok.bot/api/trade', {
         method: 'POST',
@@ -289,15 +317,18 @@ describe('PaperDesk server-side ledger & authenticated trade API', () => {
     expect(replay.status).toBe(200);
     const replayJson = (await replay.json()) as {
       idempotentReplay: boolean;
-      fill: { id: string };
-      account: { cash: number; positions: Record<string, { shares: number }> };
+      fill: { id: string; fees: { total: number } };
+      account: { cash: number; totalFees: number; positions: Record<string, { shares: number }> };
     };
     expect(replayJson.idempotentReplay).toBe(true);
     expect(replayJson.fill.id).toBe(buy1Json.fill.id);
-    expect(replayJson.account.cash).toBe(2_000);
+    expect(replayJson.fill.fees.total).toBe(2.01);
+    expect(replayJson.account.cash).toBe(1_997.99);
+    expect(replayJson.account.totalFees).toBe(2.01);
     expect(replayJson.account.positions.AAPL.shares).toBe(4);
 
-    // 3. Buy by amountUsd ($600 @ $300 = 2 shares -> total 6 shares, avgCost = (1000+600)/6 = 266.67, cash = 1400)
+    // 3. Buy by amountUsd ($600 @ $300 = 2 shares -> notional $600 + $2.00 fees ($0.99+$1.00+$0.01) = $602.00)
+    // Cash = 1997.99 - 602.00 = $1,395.99; total cost = 1002.01 + 602.00 = 1604.01 -> avgCost = 1604.01 / 6 = 267.335
     const buy2 = await handleTradePost(
       new Request('https://paper-desk-0440.apps.grok.bot/api/trade', {
         method: 'POST',
@@ -316,11 +347,14 @@ describe('PaperDesk server-side ledger & authenticated trade API', () => {
     );
     expect(buy2.status).toBe(200);
     const buy2Json = (await buy2.json()) as {
-      account: { cash: number; positions: Record<string, { shares: number; avgCost: number }> };
+      fill: { fees: { total: number } };
+      account: { cash: number; totalFees: number; positions: Record<string, { shares: number; avgCost: number }> };
     };
-    expect(buy2Json.account.cash).toBe(1_400);
+    expect(buy2Json.fill.fees.total).toBe(2.0);
+    expect(buy2Json.account.cash).toBe(1_395.99);
+    expect(buy2Json.account.totalFees).toBe(4.01);
     expect(buy2Json.account.positions.AAPL.shares).toBe(6);
-    expect(buy2Json.account.positions.AAPL.avgCost).toBe(266.67);
+    expect(buy2Json.account.positions.AAPL.avgCost).toBe(267.335);
 
     // 4. Rejects overspending (400) and unavailable quotes (503)
     const tooMuch = await handleTradePost(
@@ -349,7 +383,10 @@ describe('PaperDesk server-side ledger & authenticated trade API', () => {
     );
     expect(noQuote.status).toBe(503);
 
-    // 5. Sell all AAPL @ $350 -> proceeds $2,100, cash $3,500, realized P/L = (350 - 266.67) * 6 = +499.98
+    // 5. Sell all 6 AAPL @ $350 -> gross $2,100
+    // Sell fees: $0.99 comm + $1.00 platform + $0.02 settlement (6*0.003=0.018->0.02) + $0.05 SEC (2100*0.0000206=0.04326->0.05) = $2.06
+    // Net proceeds = $2,097.94; cash = 1395.99 + 2097.94 = $3,493.93
+    // Realized P/L = 2097.94 - (6 * 267.335 = 1604.01) = +$493.93 (gross +$500.00 - total fees $6.07!)
     const sellAll = await handleTradePost(
       new Request('https://paper-desk-0440.apps.grok.bot/api/trade', {
         method: 'POST',
@@ -363,16 +400,37 @@ describe('PaperDesk server-side ledger & authenticated trade API', () => {
     );
     expect(sellAll.status).toBe(200);
     const sellAllJson = (await sellAll.json()) as {
-      fill: { shares: number; realizedPnl: number };
-      account: { cash: number; realizedPnl: number; positions: Record<string, unknown>; fills: unknown[] };
+      fill: {
+        shares: number;
+        realizedPnl: number;
+        netCashDelta: number;
+        fees: { commission: number; platformFee: number; settlementFee: number; secFee: number; tafFee: number; total: number };
+      };
+      account: { cash: number; realizedPnl: number; totalFees: number; positions: Record<string, unknown>; fills: unknown[] };
+      valuation: { totalFees: number; totalPnl: number; feeBreakdown: { secFee: number; total: number } };
     };
     expect(sellAllJson.fill.shares).toBe(6);
-    expect(sellAllJson.fill.realizedPnl).toBe(499.98);
-    expect(sellAllJson.account.cash).toBe(3_500);
+    expect(sellAllJson.fill.fees).toEqual({
+      model: 'futu-hk-us-fixed',
+      commission: 0.99,
+      platformFee: 1.0,
+      settlementFee: 0.02,
+      secFee: 0.05,
+      tafFee: 0,
+      total: 2.06,
+    });
+    expect(sellAllJson.fill.netCashDelta).toBe(2_097.94);
+    expect(sellAllJson.fill.realizedPnl).toBe(493.93);
+    expect(sellAllJson.account.cash).toBe(3_493.93);
+    expect(sellAllJson.account.realizedPnl).toBe(493.93);
+    expect(sellAllJson.account.totalFees).toBe(6.07);
+    expect(sellAllJson.valuation.totalFees).toBe(6.07);
+    expect(sellAllJson.valuation.feeBreakdown.secFee).toBe(0.05);
+    expect(sellAllJson.valuation.totalPnl).toBe(493.93);
     expect(Object.keys(sellAllJson.account.positions)).toHaveLength(0);
     expect(sellAllJson.account.fills).toHaveLength(3);
 
-    // 6. Reset requires confirm: true, then restores duan to $3,000
+    // 6. Reset requires confirm: true, then restores duan to $3,000 and $0 totalFees
     const resetWithoutConfirm = await handleResetPost(
       new Request('https://paper-desk-0440.apps.grok.bot/api/reset', {
         method: 'POST',
@@ -399,10 +457,11 @@ describe('PaperDesk server-side ledger & authenticated trade API', () => {
     );
     expect(resetOk.status).toBe(200);
     const resetJson = (await resetOk.json()) as {
-      account: { cash: number; realizedPnl: number; fills: unknown[] };
+      account: { cash: number; realizedPnl: number; totalFees: number; fills: unknown[] };
     };
     expect(resetJson.account.cash).toBe(3_000);
     expect(resetJson.account.realizedPnl).toBe(0);
+    expect(resetJson.account.totalFees).toBe(0);
     expect(resetJson.account.fills).toHaveLength(0);
   });
 
@@ -414,18 +473,43 @@ describe('PaperDesk server-side ledger & authenticated trade API', () => {
       account: {
         id: 'duan',
         startingCash: 3_000,
-        cash: 2_200,
+        cash: 2_197.99,
         realizedPnl: 0,
+        totalFees: 2.01,
         positions: {
           AAPL: {
             symbol: 'AAPL',
             name: 'Apple Inc.',
             shares: 4,
-            avgCost: 200,
+            avgCost: 200.5025,
             updatedAt: 1_733_000_000_000,
           },
         },
-        fills: [],
+        fills: [
+          {
+            id: 'duan-import-1',
+            accountId: 'duan',
+            symbol: 'AAPL',
+            name: 'Apple Inc.',
+            side: 'BUY',
+            shares: 4,
+            price: 200,
+            total: 800,
+            fees: {
+              model: 'futu-hk-us-fixed',
+              commission: 0.99,
+              platformFee: 1.0,
+              settlementFee: 0.02,
+              secFee: 0,
+              tafFee: 0,
+              total: 2.01,
+            },
+            netCashDelta: -802.01,
+            realizedPnl: null,
+            quoteSource: 'cnbc-delayed',
+            executedAt: 1_733_000_000_000,
+          },
+        ],
         watchlist: ['AAPL', 'BRK.B'],
         updatedAt: 1_733_000_000_000,
       },
@@ -444,10 +528,19 @@ describe('PaperDesk server-side ledger & authenticated trade API', () => {
     );
     expect(importOk.status).toBe(200);
     const importJson = (await importOk.json()) as {
-      account: { cash: number; positions: Record<string, { shares: number }> };
+      account: {
+        cash: number;
+        totalFees: number;
+        positions: Record<string, { shares: number; avgCost: number }>;
+        fills: Array<{ fees: { total: number; commission: number } }>;
+      };
     };
-    expect(importJson.account.cash).toBe(2_200);
+    expect(importJson.account.cash).toBe(2_197.99);
+    expect(importJson.account.totalFees).toBe(2.01);
     expect(importJson.account.positions.AAPL.shares).toBe(4);
+    expect(importJson.account.positions.AAPL.avgCost).toBe(200.5025);
+    expect(importJson.account.fills[0].fees.total).toBe(2.01);
+    expect(importJson.account.fills[0].fees.commission).toBe(0.99);
 
     // Cross-persona snapshot blocked even with admin token
     const crossImport = await handlePortfolioPost(

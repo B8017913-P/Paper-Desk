@@ -181,10 +181,14 @@ describe('PaperDesk account deep links, migration, and JSON binding API', () => 
     const allBody = (await allRes.json()) as {
       startingCashUsd: number;
       storageKey: string;
+      api: { feeSchedule: { model: string; commissionMinUsd: number; platformMinUsd: number } };
       accounts: Array<{ accountId: string; deepLink: string; lockedDeepLink: string }>;
     };
     expect(allBody.startingCashUsd).toBe(3_000);
     expect(allBody.storageKey).toBe(STORAGE_KEY);
+    expect(allBody.api.feeSchedule.model).toBe('futu-hk-us-fixed');
+    expect(allBody.api.feeSchedule.commissionMinUsd).toBe(0.99);
+    expect(allBody.api.feeSchedule.platformMinUsd).toBe(1);
     expect(allBody.accounts.map((a) => a.accountId)).toEqual([
       'duan',
       'thiel',

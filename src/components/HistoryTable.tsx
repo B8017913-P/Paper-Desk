@@ -2,8 +2,8 @@ import { useMemo, useState } from 'react';
 import { History } from 'lucide-react';
 import { STOCK_CATALOG_MAP } from '../data/symbols';
 import { formatQuoteSourceLabel } from '../lib/marketData';
-import { formatShares, formatTimestampHk, formatUsd } from '../lib/tradingEngine';
-import type { OrderSide, TradeFill } from '../types/trading';
+import { aggregateFeeBreakdowns, formatShares, formatTimestampHk, formatUsd } from '../lib/tradingEngine';
+import type { OrderSide, TradeFeeBreakdown, TradeFill } from '../types/trading';
 
 interface HistoryTableProps {
   accountName: string;
@@ -13,6 +13,19 @@ interface HistoryTableProps {
 
 type SideFilter = 'ALL' | OrderSide;
 
+function formatFeeTooltip(fees: TradeFeeBreakdown, side: OrderSide): string {
+  const parts = [
+    `佣金 ${formatUsd(fees.commission)}`,
+    `平台費 ${formatUsd(fees.platformFee)}`,
+    `交收費 ${formatUsd(fees.settlementFee)}`,
+  ];
+  if (side === 'SELL' || fees.secFee > 0) {
+    parts.push(`SEC規費 ${formatUsd(fees.secFee)}`);
+    parts.push(`FINRA TAF ${formatUsd(fees.tafFee)}`);
+  }
+  return `富途香港美股標準：${parts.join(' + ')} = ${formatUsd(fees.total)}`;
+}
+
 export function HistoryTable({ accountName, fills, onSelectSymbol }: HistoryTableProps) {
   const [filter, setFilter] = useState<SideFilter>('ALL');
 
@@ -20,6 +33,11 @@ export function HistoryTable({ accountName, fills, onSelectSymbol }: HistoryTabl
     if (filter === 'ALL') return fills;
     return fills.filter((item) => item.side === filter);
   }, [fills, filter]);
+
+  const filteredFees = useMemo(
+    () => aggregateFeeBreakdowns(filtered.map((item) => item.fees)),
+    [filtered],
+  );
 
   if (fills.length === 0) {
     return (
@@ -59,7 +77,12 @@ export function HistoryTable({ accountName, fills, onSelectSymbol }: HistoryTabl
             沽出 ({fills.filter((f) => f.side === 'SELL').length})
           </button>
         </div>
-        <span className="subtoolbar-note mono">只顯示 {accountName} 獨立成交紀錄</span>
+        <span className="subtoolbar-note mono">
+          {accountName} 獨立成交 · 篩選累計費用 {formatUsd(filteredFees.total)}
+          {filteredFees.total > 0
+            ? `（佣 ${formatUsd(filteredFees.commission)} · 平 ${formatUsd(filteredFees.platformFee)} · 交 ${formatUsd(filteredFees.settlementFee)}${filteredFees.secFee > 0 ? ` · SEC ${formatUsd(filteredFees.secFee)}` : ''}）`
+            : ''}
+        </span>
       </div>
 
       <div className="table-wrap">
@@ -71,7 +94,8 @@ export function HistoryTable({ accountName, fills, onSelectSymbol }: HistoryTabl
               <th>股票</th>
               <th className="num">股數</th>
               <th className="num">成交價</th>
-              <th className="num">成交金額</th>
+              <th className="num">成交金額 / 淨現金</th>
+              <th className="num">交易費用明細</th>
               <th className="num">已實現盈虧</th>
               <th className="num">報價來源</th>
             </tr>
@@ -87,6 +111,12 @@ export function HistoryTable({ accountName, fills, onSelectSymbol }: HistoryTabl
                     : fill.realizedPnl < 0
                       ? 'text-down'
                       : 'text-muted';
+              const fees = fill.fees;
+              const feeTotal = fees?.total ?? 0;
+              const netCashLabel =
+                fill.side === 'BUY'
+                  ? `實付 ${formatUsd(Math.abs(fill.netCashDelta ?? fill.total + feeTotal))}`
+                  : `實收 ${formatUsd(fill.netCashDelta ?? fill.total - feeTotal)}`;
 
               return (
                 <tr key={fill.id} onClick={() => onSelectSymbol(fill.symbol)}>
@@ -112,7 +142,25 @@ export function HistoryTable({ accountName, fills, onSelectSymbol }: HistoryTabl
                   </td>
                   <td className="num mono">{formatShares(fill.shares)}</td>
                   <td className="num mono">{formatUsd(fill.price)}</td>
-                  <td className="num mono strong">{formatUsd(fill.total)}</td>
+                  <td className="num mono">
+                    <div className="strong">{formatUsd(fill.total)}</div>
+                    <div className="sub-num text-muted">{netCashLabel}</div>
+                  </td>
+                  <td
+                    className="num mono"
+                    title={fees ? formatFeeTooltip(fees, fill.side) : '舊紀錄無費用明細'}
+                  >
+                    <div className="fee-cell-total">{formatUsd(feeTotal)}</div>
+                    {fees && feeTotal > 0 ? (
+                      <div className="sub-num fee-cell-breakdown">
+                        佣{formatUsd(fees.commission)} · 平{formatUsd(fees.platformFee)} · 交
+                        {formatUsd(fees.settlementFee)}
+                        {fees.secFee > 0 ? ` · SEC${formatUsd(fees.secFee)}` : ''}
+                      </div>
+                    ) : (
+                      <div className="sub-num text-muted">歷史舊紀錄</div>
+                    )}
+                  </td>
                   <td className={`num mono ${realizedClass}`}>
                     {fill.realizedPnl === null
                       ? '—'
